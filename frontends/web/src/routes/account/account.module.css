@@ -71,7 +71,8 @@
     text-align: right;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px),
+       (orientation: landscape) and (max-height: 600px) {
     .accountInfoLink {
         margin-right: 0;
         padding: 0 var(--space-quarter);
@@ -123,7 +124,8 @@
     transform: translateY(-10px);
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px),
+       (orientation: landscape) and (max-height: 600px) {
 
     .searchButton {
         font-size: var(--size-small);
