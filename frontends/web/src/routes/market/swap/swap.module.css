@@ -38,7 +38,8 @@
   margin-top: var(--space-quarter);
 }
 
-.gasWarning {
+.gasWarning,
+.quoteWarning {
   margin-top: var(--space-half);
 }
 
