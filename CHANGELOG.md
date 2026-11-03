@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Show a clear error and allow retrying when Bitsurance is unavailable
+- Lightning: validate Lightning addresses before saving
 
 ## v4.53.1
 - Extend Windows code signing to the BitBoxApp executable, previously unsigned DLLs, and the uninstaller
