@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Support upgrading development BitBox02 and BitBox02 Nova bootloaders to v1.3.0 before installing the latest firmware
 - Show a clear error and allow retrying when Bitsurance is unavailable
 - Lightning: validate Lightning addresses before saving
 - Android & iOS: add a Home Screen widget for receiving payments with a Lightning address

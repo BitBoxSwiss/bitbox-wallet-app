@@ -45,6 +45,7 @@ func NewDevice(
 	version *semver.SemVer,
 	product bitbox02common.Product,
 	communication bootloader.Communication,
+	options ...bootloader.DeviceOption,
 ) *Device {
 	log := logging.Get().
 		WithGroup("device").
@@ -68,6 +69,7 @@ func NewDevice(
 				Object:  device.Status(),
 			})
 		},
+		options...,
 	)
 
 	firmwareHash, signingKeysHash, err := device.Device.GetHashes(false, false)
@@ -82,6 +84,9 @@ func NewDevice(
 // Init implements device.Device.
 func (device *Device) Init(testing bool) error {
 	// Automatically continue upgrading if the previous upgrade was an intermediate upgrade.
+	if device.IsDevelopment() {
+		return device.initDevelopment()
+	}
 
 	versions, err := device.Device.Versions()
 	if err != nil {
@@ -135,9 +140,10 @@ func (device *Device) SetOnEvent(onEvent func(event.Event, interface{})) {
 // Status contains the bootloader status plus app-level context about the current operation.
 type Status struct {
 	*bootloader.Status
-	Product bitbox02common.Product `json:"product"`
-	Erased  bool                   `json:"erased"`
-	// TargetFirmwareVersion is the version being installed, or empty if no upgrade has started.
+	Product     bitbox02common.Product `json:"product"`
+	Erased      bool                   `json:"erased"`
+	Development bool                   `json:"development"`
+	// TargetFirmwareVersion is the version being installed, or empty when no version applies.
 	TargetFirmwareVersion string `json:"targetFirmwareVersion"`
 	// AdditionalUpgradeFollows is true if there is more than one upgrade to be performed
 	// (intermediate and final).
@@ -156,6 +162,7 @@ func (device *Device) Status() *Status {
 		Product:                  device.Device.Product(),
 		Erased:                   erased,
 		TargetFirmwareVersion:    targetFirmwareVersion,
+		Development:              device.IsDevelopment(),
 		AdditionalUpgradeFollows: additionalUpgradeFollows,
 	}
 }
@@ -197,6 +204,9 @@ func (device *Device) nextFirmware() (*firmwareInfo, error) {
 // upgrade was an intermdiate upgrade, booting/running it once is required beforehand, so the device
 // is booted in that case.
 func (device *Device) UpgradeFirmware() error {
+	if device.IsDevelopment() {
+		return device.upgradeDevelopment()
+	}
 	product := device.Device.Product()
 
 	firmwareBootRequired, err := device.firmwareBootRequired()
@@ -253,6 +263,9 @@ type Info struct {
 
 // Info returns info about the device and the firmware upgrade to the bundled firmware.
 func (device *Device) Info() (*Info, error) {
+	if device.IsDevelopment() {
+		return device.developmentInfo()
+	}
 	erased, err := device.Device.Erased()
 	if err != nil {
 		return nil, err
