@@ -287,11 +287,6 @@ func (u *Updater) probeActiveAccountBalances(
 	}
 	// Reuse the probed snapshot: a second read can hit a lagging backend and miss the change.
 	u.updateAccountsWithSnapshot(changedAccounts, etherScanClient, blockNumber, balances, tokenBalances)
-	// Etherscan can report a new balance before indexing the transaction. Refresh again after
-	// 30 seconds to pick up missing transactions without waiting for the next five-minute poll.
-	for _, account := range changedAccounts {
-		u.scheduleAccountUpdate(account, activeProbeRetryDelay)
-	}
 }
 
 // UpdateBalancesAndBlockNumber updates the balances of the accounts in the provided slice.
@@ -399,11 +394,16 @@ func (u *Updater) updateAccountsWithSnapshot(
 			}
 			confirmedTransactions = prefetched
 		}
+		wasSynced, previousBalance := account.Synced(), account.remoteBalance()
 		if err := account.Update(balance, blockNumber, confirmedTransactions, outgoingRecords[key]); err != nil {
 			u.log.WithError(err).Errorf("Could not update balance for address %s", address.Address.Hex())
 			account.SetOffline(err)
 		} else {
 			account.SetOffline(nil)
+			// Etherscan can report a new balance before indexing its transaction.
+			if wasSynced && previousBalance.Cmp(balance) != 0 {
+				u.scheduleAccountUpdate(account, activeProbeRetryDelay)
+			}
 		}
 	}
 }
