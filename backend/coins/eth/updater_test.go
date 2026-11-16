@@ -4,6 +4,7 @@ package eth_test
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"os"
 	"slices"
@@ -239,6 +240,21 @@ func TestUpdateBalancesWithError(t *testing.T) {
 	updater.UpdateBalancesAndBlockNumber([]*eth.Account{erc20Account}, balanceFetcher)
 	require.Error(t, erc20Account.Offline())
 
+	snapshotErr := errors.New("snapshot failed")
+	failingFetcher := &mocks.BalanceAndBlockNumberFetcherMock{
+		BalancesSnapshotFunc: func(
+			ctx context.Context, addresses []common.Address, tokenHolders [][2]common.Address,
+		) (*big.Int, map[common.Address]*big.Int, map[[2]common.Address]*big.Int, error) {
+			return nil, nil, nil, snapshotErr
+		},
+	}
+	syncedAccount := newAccount(t, nil)
+	defer syncedAccount.Close()
+	require.NoError(t, syncedAccount.Offline())
+
+	err := updater.UpdateBalancesAndBlockNumber([]*eth.Account{syncedAccount}, failingFetcher)
+	require.ErrorIs(t, err, snapshotErr)
+	require.ErrorIs(t, syncedAccount.Offline(), snapshotErr)
 }
 
 func makeConfirmedTx(id string) *accounts.TransactionData {

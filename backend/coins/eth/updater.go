@@ -188,6 +188,7 @@ func (u *Updater) probeActiveAccounts() {
 func (u *Updater) PollBalances() {
 	timer := time.After(0)
 	activeProbeTimer := time.After(activeProbeInterval)
+	retryDelay := activeProbeRetryDelay
 
 	for {
 		select {
@@ -199,7 +200,7 @@ func (u *Updater) PollBalances() {
 				return
 			case account := <-u.enqueueUpdateForAccount:
 				etherScanClient := etherscan.NewEtherScan(account.ETHCoin().ChainIDstr(), u.etherscanClient, u.etherscanRateLimiter)
-				u.UpdateBalancesAndBlockNumber([]*Account{account}, etherScanClient)
+				_ = u.UpdateBalancesAndBlockNumber([]*Account{account}, etherScanClient)
 				continue
 			case <-u.updateETHAccountsCh:
 			case <-timer:
@@ -208,17 +209,16 @@ func (u *Updater) PollBalances() {
 				activeProbeTimer = time.After(activeProbeInterval)
 				continue
 			}
-			u.runUpdate()
-			timer = time.After(pollInterval)
+			if err := u.updateAccounts(); err != nil {
+				timer = time.After(retryDelay)
+				retryDelay = min(2*retryDelay, pollInterval)
+			} else {
+				retryDelay = activeProbeRetryDelay
+				timer = time.After(pollInterval)
+			}
 		}
 	}
 
-}
-
-func (u *Updater) runUpdate() {
-	if err := u.updateAccounts(); err != nil {
-		u.log.WithError(err).Error("could not update ETH accounts")
-	}
 }
 
 func (account *Account) remoteBalance() *big.Int {
@@ -290,18 +290,21 @@ func (u *Updater) probeActiveAccountBalances(
 }
 
 // UpdateBalancesAndBlockNumber updates the balances of the accounts in the provided slice.
-func (u *Updater) UpdateBalancesAndBlockNumber(ethAccounts []*Account, etherScanClient BalanceAndBlockNumberFetcher) {
+// It returns an error if the block number and balances could not be read, in which case the open
+// accounts are set offline and their balances are not updated.
+func (u *Updater) UpdateBalancesAndBlockNumber(ethAccounts []*Account, etherScanClient BalanceAndBlockNumberFetcher) error {
 	if len(ethAccounts) == 0 {
-		return
+		return nil
 	}
 	chainId := ethAccounts[0].ETHCoin().ChainID()
 	for _, account := range ethAccounts {
 		if account.ETHCoin().ChainID() != chainId {
 			u.log.Error("Cannot update balances and block number for accounts with different chain IDs")
-			return
+			return nil
 		}
 	}
 
+	snapshotAccounts := []*Account{}
 	ethNonErc20Addresses := make([]common.Address, 0, len(ethAccounts))
 	tokenHolders := [][2]common.Address{}
 	for _, account := range ethAccounts {
@@ -314,6 +317,7 @@ func (u *Updater) UpdateBalancesAndBlockNumber(ethAccounts []*Account, etherScan
 			account.SetOffline(err)
 			continue
 		}
+		snapshotAccounts = append(snapshotAccounts, account)
 		if IsERC20(account) {
 			tokenHolders = append(tokenHolders, [2]common.Address{account.coin.erc20Token.ContractAddress(), address.Address})
 		} else {
@@ -321,12 +325,20 @@ func (u *Updater) UpdateBalancesAndBlockNumber(ethAccounts []*Account, etherScan
 		}
 	}
 
+	if len(snapshotAccounts) == 0 {
+		return nil
+	}
+
 	blockNumber, balances, tokenBalances, err := etherScanClient.BalancesSnapshot(context.TODO(), ethNonErc20Addresses, tokenHolders)
 	if err != nil {
 		u.log.WithError(err).Error("Could not get block number and balances")
-		return
+		for _, account := range snapshotAccounts {
+			account.SetOffline(err)
+		}
+		return err
 	}
-	u.updateAccountsWithSnapshot(ethAccounts, etherScanClient, blockNumber, balances, tokenBalances)
+	u.updateAccountsWithSnapshot(snapshotAccounts, etherScanClient, blockNumber, balances, tokenBalances)
+	return nil
 }
 
 // updateAccountsWithSnapshot updates the accounts with balances read at blockNumber, also refreshing
