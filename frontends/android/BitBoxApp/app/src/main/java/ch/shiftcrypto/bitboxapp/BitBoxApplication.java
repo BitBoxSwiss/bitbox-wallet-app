@@ -4,6 +4,7 @@ package ch.shiftcrypto.bitboxapp;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.res.Configuration;
 
 public class BitBoxApplication extends Application {
     static {
@@ -18,5 +19,11 @@ public class BitBoxApplication extends Application {
         // Go can load from a widget or WorkManager before any activity is created.
         // Install the SIGSYS workaround before content providers and other components start.
         initSignalHandler();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        LightningWidgetProvider.refresh(this);
     }
 }
