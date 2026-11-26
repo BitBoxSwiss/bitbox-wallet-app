@@ -130,14 +130,9 @@
 }
 
 .chartCanvas {
+  max-width: 100%;
+  overflow: hidden;
   position: relative;
-}
-
-@media (max-width: 640px) {
-  .chartCanvas {
-    max-width: 100%;
-    overflow: hidden;
-  }
 }
 
 .tooltip {
