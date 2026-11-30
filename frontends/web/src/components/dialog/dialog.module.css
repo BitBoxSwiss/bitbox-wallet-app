@@ -46,6 +46,11 @@
         --size-default: var(--size-default);
     }
 }
+@media (orientation: landscape) and (max-height: 600px) {
+    .modal {
+        margin-left: 0;
+    }
+}
 
 .modal.small {
     max-width: 340px;
