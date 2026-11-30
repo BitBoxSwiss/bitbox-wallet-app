@@ -247,7 +247,7 @@ func (backend *Backend) ImportNotes(jsonLines []byte) (*ImportNotesResult, error
 				return err
 			}
 		}
-		return nil
+		return scanner.Err()
 	}
 	if err := sanityCheck(); err != nil {
 		return nil, err

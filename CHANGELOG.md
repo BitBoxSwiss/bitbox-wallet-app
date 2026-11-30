@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Show a clear error and allow retrying when Bitsurance is unavailable
+- Reject oversized note-import lines before changing any existing notes.
 
 ## v4.53.1
 - Extend Windows code signing to the BitBoxApp executable, previously unsigned DLLs, and the uninstaller

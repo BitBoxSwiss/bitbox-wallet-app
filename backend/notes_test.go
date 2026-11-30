@@ -267,3 +267,14 @@ INVALID LINE
 	s.Require().NotNil(btcAcct)
 	s.Require().Equal("", btcAcct.Account.Notes().TxNote("btc-tx-id"))
 }
+
+// An oversized later line must reject the import without applying an earlier transaction label.
+func (s *notesTestSuite) TestOversizedNoteLineDoesNotApplyEarlierEntries() {
+	account := s.backend.Accounts().lookup("v0-55555555-btc-0").Account
+	s.Require().NoError(account.Initialize())
+	before := account.Notes().TxNote("btc-tx-id")
+	input := `{"type":"tx","ref":"btc-tx-id","label":"must not be imported"}` + "\n" + strings.Repeat("x", 100000)
+	_, err := s.backend.ImportNotes([]byte(input))
+	s.Require().Error(err)
+	s.Equal(before, account.Notes().TxNote("btc-tx-id"))
+}
