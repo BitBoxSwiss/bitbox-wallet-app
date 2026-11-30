@@ -112,6 +112,16 @@ Run `make webdev` to develop the UI inside a web browser (for quick development,
 and devtools). This serves the UI on [localhost:8080](http://localhost:8080). Changes to the web
 code in `frontends/web/src` are automatically detected and rebuilt.
 
+#### Run the UI in production mode
+
+Run `make webserve` to build and serve the production version of the UI in a web browser.
+This can be useful for testing production-specific behavior without building the native app.
+
+In a separate terminal, run `make servewallet-prodservers` (testnet) or
+`make servewallet-mainnet-prodservers` (mainnet) to start the backend using production servers.
+
+Unlike `make webdev`, changes to the web code are not automatically detected and rebuilt.
+
 #### UI testing
 
 The frontend tests are run using [vitest](https://vitest.dev/) and [@testing-library/react](https://testing-library.com/).
