@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 set -e
+# Keep the resource list's filename order independent of the host locale.
+export LC_ALL=C
 
 output=${1:?missing output path}
 
