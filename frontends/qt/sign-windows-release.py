@@ -16,6 +16,17 @@ APP_BINARIES = ("BitBox.exe", "libserver.dll", "breez_sdk_spark_bindings.dll")
 NSIS_PLUGINS = ("nsDialogs.dll", "StartMenu.dll", "System.dll")
 
 
+def require_revision(bundle):
+    revision_file = bundle / "REVISION"
+    if revision_file.is_symlink() or not revision_file.is_file():
+        raise ValueError(f"Not a regular file: {revision_file}")
+    revision = revision_file.read_text(encoding="ascii").strip()
+    expected = subprocess.check_output(
+        ["git", "-C", Path(__file__).resolve().parent, "rev-parse", "HEAD"], text=True).strip()
+    if revision != expected:
+        raise ValueError(f"Build revision {revision!r} does not match checkout {expected}")
+
+
 def windows_binaries(directory):
     return sorted(
         path for path in directory.rglob("*")
@@ -104,12 +115,13 @@ def check_embedded_plugins(installer, uninstaller, signed_plugins):
             raise ValueError(f"Missing embedded NSIS plug-in {name}")
 
 
-def package(signer):
+def package(signer, bundle):
+    require_revision(bundle)
     for tool in ("osslsigncode", "makensis", "7z"):
         if shutil.which(tool) is None:
             raise ValueError(f"Missing required tool {tool}")
-    bundle = Path(__file__).resolve().parent
-    version = (bundle / "APP_VERSION").read_text(encoding="ascii").strip()
+    qt = Path(__file__).resolve().parent
+    version = (qt.parents[1] / "APP_VERSION").read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or any(
             int(part) > 65535 for part in version.split(".")):
         raise ValueError(f"Invalid Windows app version {version!r}")
@@ -118,10 +130,14 @@ def package(signer):
     # Build beside the destination so publishing the verified installer is atomic.
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".bitbox-windows-") as temporary:
         work = Path(temporary)
-        for name in ("setup.nsi", "icon.ico"):
-            shutil.copyfile(bundle / name, work / name)
+        shutil.copyfile(qt / "setup.nsi", work / "setup.nsi")
+        shutil.copyfile(qt / "resources/win/icon.ico", work / "icon.ico")
+        source_payload = bundle / "windows"
+        for path in (source_payload, *source_payload.rglob("*")):
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise ValueError(f"Not a regular file or directory: {path}")
         payload = work / "windows"
-        shutil.copytree(bundle / "windows", payload)
+        shutil.copytree(source_payload, payload)
         unsigned = unsigned_payload(payload)
 
         nsis = Path(os.environ.get("NSISDIR", "/usr/share/nsis"))
@@ -154,13 +170,16 @@ def package(signer):
 def main():
     parser = argparse.ArgumentParser(description="Sign and package an extracted BitBox Windows build.")
     parser.add_argument("signer", type=Path, help="executable that signs one file in place")
+    parser.add_argument("build", nargs="?", type=Path, help="extracted Windows build archive")
     parser.add_argument("--uninstaller", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     signer = args.signer.resolve(strict=True)
     if not signer.is_file() or not os.access(signer, os.X_OK):
         raise ValueError(f"Signer is not executable: {signer}")
     if args.uninstaller is None:
-        package(signer)
+        if args.build is None:
+            parser.error("build is required")
+        package(signer, args.build)
     else:
         # NSIS passes an extensionless temporary PE. smctl expects an EXE filename.
         named = Path.cwd() / "uninstall.exe"

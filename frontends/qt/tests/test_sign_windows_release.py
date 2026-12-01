@@ -5,8 +5,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 QT = Path(__file__).resolve().parents[1]
@@ -36,13 +38,20 @@ class WindowsReleaseTest(unittest.TestCase):
                      "-subj", f"/CN={cert.stem}", "-addext", "extendedKeyUsage=codeSigning",
                      "-keyout", key, "-out", cert)
 
+        cls.checkout = root / "checkout"
+        run_tool("git", "clone", "--quiet", "--shared", "--no-checkout", QT.parents[1], cls.checkout)
+        cls.revision = subprocess.check_output(
+            ["git", "-C", cls.checkout, "rev-parse", "HEAD"], text=True).strip()
+        source = cls.checkout / "frontends/qt"
+        (source / "resources/win").mkdir(parents=True)
+        (cls.checkout / "APP_VERSION").write_bytes(b"1.2.3\r\n")
+        for name in ("sign-windows-release.py", "archive_windows.sh", "setup.nsi", "resources/win/icon.ico"):
+            shutil.copyfile(QT / name, source / name)
+
         fixture = root / "fixture"
         payload = fixture / "windows"
         (payload / "platforms").mkdir(parents=True)
-        (fixture / "APP_VERSION").write_bytes(b"1.2.3\r\n")
-        shutil.copyfile(QT / "sign-windows-release.py", fixture / "sign-windows-release.py")
-        shutil.copyfile(QT / "setup.nsi", fixture / "setup.nsi")
-        shutil.copyfile(QT / "resources/win/icon.ico", fixture / "icon.ico")
+        (fixture / "REVISION").write_text(cls.revision + "\n", encoding="ascii")
         run_tool("makensis", "-V2", "-", cwd=fixture,
                  input='OutFile "windows/BitBox.exe"\nSection\nSectionEnd\n')
         plugins = Path(os.environ.get("NSISDIR", "/usr/share/nsis")) / "Plugins"
@@ -78,6 +87,8 @@ exec "$REAL_OSSLSIGNCODE" "$@"
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
+        shutil.copytree(self.checkout, root / "checkout")
+        self.source = root / "checkout/frontends/qt"
         self.bundle = root / "extracted archive"
         shutil.unpack_archive(self.archive, self.bundle, filter="data")
         self.output = root / "release directory"
@@ -93,7 +104,7 @@ exec "$REAL_OSSLSIGNCODE" "$@"
             env["REAL_OSSLSIGNCODE"] = shutil.which("osslsigncode")
             env["PATH"] = str(self.signer.parent) + os.pathsep + env["PATH"]
         return subprocess.run(
-            [sys.executable, self.bundle / "sign-windows-release.py", self.signer],
+            [sys.executable, self.source / "sign-windows-release.py", self.signer, self.bundle],
             cwd=self.output, env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
@@ -116,6 +127,60 @@ exec "$REAL_OSSLSIGNCODE" "$@"
         run_tool("osslsigncode", "verify", "-CAfile", self.cert, "-in", self.installer)
         vendor = Path("platforms/vendor.dll")
         self.assertEqual((extracted / vendor).read_bytes(), (self.bundle / "windows" / vendor).read_bytes())
+
+    # Missing, malformed and different revisions must abort before contacting the signer.
+    def test_invalid_revision(self):
+        revision = self.bundle / "REVISION"
+        for value in (None, "not a revision", "0" * 40):
+            with self.subTest(revision=value):
+                revision.unlink(missing_ok=True)
+                if value is not None:
+                    revision.write_text(value)
+                result = self.package()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertRegex(result.stdout, "REVISION|does not match checkout")
+                self.assertFalse((self.signed / "log").exists())
+                self.assertFalse(self.installer.exists())
+
+    # Archive symlinks must not read unrelated local files into metadata or the signed installer.
+    def test_rejects_symlinks(self):
+        for path in (self.bundle / "REVISION", self.bundle / "windows", self.bundle / "windows/libserver.dll"):
+            with self.subTest(path=path):
+                original = path.with_name(path.name + ".original")
+                path.rename(original)
+                path.symlink_to(original)
+                try:
+                    result = self.package()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((self.signed / "log").exists())
+                    self.assertFalse(self.installer.exists())
+                finally:
+                    path.unlink()
+                    original.rename(path)
+
+    # CI-supplied scripts, installer instructions and metadata cannot override the checkout.
+    def test_ignores_archive_packaging_files(self):
+        for name in ("sign-windows-release.py", "setup.nsi", "icon.ico", "APP_VERSION"):
+            (self.bundle / name).write_text("invalid packaging input")
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.installer.is_file())
+
+    # Only the revision and payload belong in the archive, with reproducible file metadata.
+    def test_build_archive(self):
+        payload = self.source / "build/windows"
+        shutil.copytree(self.bundle / "windows", payload)
+        first = self.output / "first.tar.gz"
+        second = self.output / "second.tar.gz"
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1000"}):
+            run_tool("bash", self.source / "archive_windows.sh", first)
+            for path in payload.rglob("*"):
+                os.utime(path, (2000, 2000))
+            run_tool("bash", self.source / "archive_windows.sh", second)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        with tarfile.open(first) as archive:
+            self.assertEqual({name.split("/")[0] for name in archive.getnames()}, {"REVISION", "windows"})
+            self.assertEqual(archive.extractfile("REVISION").read(), (self.revision + "\n").encode("ascii"))
 
     # If Breez starts shipping a signed DLL, its vendor signature must survive packaging.
     def test_presigned_approved_binary(self):
@@ -168,7 +233,7 @@ exec "$REAL_OSSLSIGNCODE" "$@"
 
     # Extra unsigned NSIS plug-ins must be caught in both installation and uninstallation sections.
     def test_additional_unsigned_plugin(self):
-        recipe = self.bundle / "setup.nsi"
+        recipe = self.source / "setup.nsi"
         original = recipe.read_text()
         for section in ("Section -Main SEC0000", "Section /o -un.Main UNSEC0000"):
             with self.subTest(section=section):
@@ -181,13 +246,13 @@ exec "$REAL_OSSLSIGNCODE" "$@"
 
     # The uninstaller can embed an additional vendor-signed plug-in whose CA is absent on Linux.
     def test_presigned_additional_plugin(self):
-        plugins = self.bundle / "vendor plugins"
+        plugins = self.source / "vendor plugins"
         plugins.mkdir()
         nsis = Path(os.environ.get("NSISDIR", "/usr/share/nsis"))
         vendor_plugin = plugins / "UserInfo.dll"
         run_tool("osslsigncode", "sign", "-certs", self.vendor_cert, "-key", self.vendor_key,
                  "-in", nsis / "Plugins/x86-unicode/UserInfo.dll", "-out", vendor_plugin)
-        recipe = self.bundle / "setup.nsi"
+        recipe = self.source / "setup.nsi"
         section = "Section /o -un.Main UNSEC0000"
         recipe.write_text(f'!addplugindir /x86-unicode "{plugins}"\n' +
                           recipe.read_text().replace(section, section + "\nUserInfo::GetName"))
