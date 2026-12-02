@@ -201,7 +201,7 @@ test('Test #2 - No passphrase - Watch-only account', async ({ page, host, fronte
   });
 
   await test.step('Enable watch-only account', async () => {
-    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
     await page.getByRole('link', { name: 'Manage accounts' }).click();
     await page.locator('label').filter({ hasText: 'Remember wallet' }).locator('label span').click();
     await clickButtonWithText(page, 'OK');
@@ -252,7 +252,7 @@ test('Test #3 - Watch-only add account prompts for keystore', async ({ page, hos
   });
 
   await test.step('Enable watch-only account', async () => {
-    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
     await page.getByRole('link', { name: 'Manage accounts' }).click();
     await page.locator('label').filter({ hasText: 'Remember wallet' }).locator('label span').click();
     await clickButtonWithText(page, 'OK');

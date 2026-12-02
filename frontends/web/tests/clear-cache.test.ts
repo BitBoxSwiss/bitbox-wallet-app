@@ -46,8 +46,8 @@ test('Clear cache removes cached files and recreates cache-backed state', async 
   });
 
   await test.step('Clear cache from advanced settings', async () => {
-    await page.getByRole('link', { name: 'Settings' }).click();
-    await page.getByRole('link', { name: 'Advanced settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: /Clear cache/i }).click();
 
     await expect(page.getByRole('heading', { name: 'Clear cache' })).toBeVisible();
