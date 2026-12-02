@@ -21,6 +21,7 @@ import { Button } from '@/components/forms';
 import { NewBadge } from '@/components/new-badge/new-badge';
 import { ConnectedKeystore } from '../keystore/connected-keystore';
 import style from './sidebar.module.css';
+import { useMobileLayout } from '@/hooks/mobile-layout';
 
 type SidebarProps = {
   devices: TDevices;
@@ -80,6 +81,7 @@ const Sidebar = ({
   accounts,
 }: SidebarProps) => {
   const { t } = useTranslation();
+  const isMobile = useMobileLayout();
   const { pathname } = useLocation();
   const [ canUpgrade, setCanUpgrade ] = useState(false);
   const { activeSidebar, toggleSidebar } = useContext(AppContext);
@@ -106,6 +108,10 @@ const Sidebar = ({
   }, [devices]);
 
   const keystores = useKeystores();
+
+  if (isMobile) {
+    return null;
+  }
 
   const handleSidebarItemClick = (event: React.SyntheticEvent) => {
     const el = (event.target as Element).closest('a');
