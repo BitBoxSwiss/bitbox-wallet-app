@@ -1,6 +1,9 @@
 include ../../android-env.mk.inc
 include ../../env.mk.inc
 
+# Use the installed Go toolchain instead of downloading another version.
+export GOTOOLCHAIN := local
+
 # Set -glflags to fix the vendor issue with gomobile, see: https://github.com/golang/go/issues/67927#issuecomment-2241523694
 build-android:
 	# androidapi version should match minSdkVersion in frontends/android/BitBoxApp/app/build.gradle

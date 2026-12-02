@@ -37,11 +37,13 @@ if ($Installer) {
 $keep = @('SystemRoot','SystemDrive','windir','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
     'ProgramData','LOCALAPPDATA','APPDATA','USERPROFILE','USERNAME','COMPUTERNAME','OS','PROCESSOR_ARCHITECTURE',
     'PSModulePath','TEMP','TMP','HTTP_PROXY','HTTPS_PROXY','NO_PROXY','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS')
-# Preserve the Go toolchain settings exported by env.mk.inc.
-$keep += @('GOTOOLCHAIN','GOENV','GOWORK')
+# Preserve the Go module settings exported by env.mk.inc.
+$keep += @('GOENV','GOWORK')
 foreach ($key in [Environment]::GetEnvironmentVariables().Keys) {
     if ($key -notin $keep) { [Environment]::SetEnvironmentVariable($key, $null) }
 }
+# Use the verified Go installation without switching toolchains.
+$env:GOTOOLCHAIN = 'local'
 $env:ComSpec = "$env:SystemRoot\System32\cmd.exe"
 $env:PATHEXT = '.COM;.EXE;.BAT;.CMD'
 $env:PATH = "$($tools.qt)\bin;$($tools.redist);$env:SystemRoot\System32;$env:SystemRoot"

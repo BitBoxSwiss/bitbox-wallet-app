@@ -2,6 +2,9 @@
 
 include ../../env.mk.inc
 
+# Use the installed Go toolchain instead of downloading another version.
+export GOTOOLCHAIN := local
+
 # Add Wayland libs so the app can run natively on Wayland too.
 # The linuxdeployqt maintainer unfortunately refuses to support it automatically: https://github.com/probonopd/linuxdeployqt/issues/189
 # The list of related plugins was found by: `find $(qmake -query QT_INSTALL_PLUGINS) | grep wayland`

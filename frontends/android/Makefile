@@ -1,6 +1,9 @@
 include ../../android-env.mk.inc
 include ../../env.mk.inc
 
+# Use the installed Go toolchain instead of downloading another version.
+export GOTOOLCHAIN := local
+
 apk-debug:
 	${MAKE} prepare-android
 	cd BitBoxApp && ./gradlew assembleDebug testDebugUnitTest
