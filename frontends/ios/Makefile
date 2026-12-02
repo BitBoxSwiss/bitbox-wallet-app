@@ -1,5 +1,8 @@
 include ../../env.mk.inc
 
+# Use the installed Go toolchain instead of downloading another version.
+export GOTOOLCHAIN := local
+
 IOS_TEST_DESTINATION ?= platform=iOS Simulator,name=iPhone 17
 
 prepare:

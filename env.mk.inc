@@ -10,8 +10,6 @@ APP_VERSION := $(strip $(shell cat "$(ENV_MK_ROOT)APP_VERSION"))
 GO_VERSION_LDFLAGS := -X github.com/BitBoxSwiss/bitbox-wallet-app/backend/versioninfo.versionString=$(APP_VERSION)
 
 # Reproducibility
-# Use the installed Go toolchain instead of downloading another version.
-export GOTOOLCHAIN := local
 # Ignore per-user Go settings written with go env -w.
 export GOENV := off
 # Always use this checkout's vendored modules, even inside a larger Go workspace.
