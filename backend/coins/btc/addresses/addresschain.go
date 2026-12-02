@@ -63,7 +63,6 @@ func (addresses *AddressChain) GetUnused() ([]*AccountAddress, error) {
 
 // addAddress appends a new address at the end of the chain.
 func (addresses *AddressChain) addAddress() *AccountAddress {
-	addresses.log.Debug("Add new address to chain")
 	index := uint32(len(addresses.addresses))
 	address := NewAccountAddress(
 		addresses.accountConfiguration,
