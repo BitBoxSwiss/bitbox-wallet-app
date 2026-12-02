@@ -7,8 +7,10 @@ import { getBtcSatAmount } from '@/api/coins';
 import { type TLightningBitcoinPaymentInput, type TLightningLNURLPay, type TPreparePaymentResponse } from '@/api/lightning';
 import { AmountWithUnit } from '@/components/amount/amount-with-unit';
 import { Badge } from '@/components/badge/badge';
+import { LightningContact } from '@/components/lightning-contact/lightning-contact';
 import { Skeleton } from '@/components/skeleton/skeleton';
 import { useMountedRef } from '@/hooks/mount';
+import { useContacts } from '../../contacts/use-contacts';
 import styles from '../send.module.css';
 
 const useInvoiceAmount = (amountSat?: number) => {
@@ -161,13 +163,19 @@ export const PaymentFeeDetails = ({ fees, totalWithFiat = false }: TPaymentFeeDe
 
 export const LNURLPayRecipientDetails = ({ lnurlPay }: TLNURLPayRecipientDetailsProps) => {
   const { t } = useTranslation();
+  const response = useContacts(lnurlPay.address, Boolean(lnurlPay.address));
+  const contact = (
+    response?.success
+      ? response.data.contacts.find(contact => contact.id === response.data.matchingContactID)
+      : undefined
+  );
 
   return (
     <>
       <h1 className={styles.title}>{t('lightning.send.confirm.title')}</h1>
       <div className={styles.info}>
         <h2 className={styles.label}>{t('send.confirm.to')}</h2>
-        {lnurlPay.address || lnurlPay.domain}
+        <LightningContact name={contact?.name} address={lnurlPay.address || lnurlPay.domain} />
       </div>
       <PaymentNoteDetails description={lnurlPay.description} />
     </>

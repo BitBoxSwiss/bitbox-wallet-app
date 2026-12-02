@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getReceiveAddressList, getStatus, TAccount } from '@/api/account';
+import type { TLightningContact } from '@/api/lightning';
 import { ReceiverAddressInputField } from './receiver-address-input-field';
 
 vi.mock('@/i18n/i18n');
@@ -38,6 +39,7 @@ const account: TAccount = {
   },
 };
 const accounts = [account];
+const contacts: TLightningContact[] = [{ id: 'tomas', name: 'Tomas', address: 'tomas@bitbox.cash' }];
 const receiveAddresses = {
   success: true,
   addresses: [{
@@ -49,11 +51,12 @@ const readClipboard = vi.fn<() => Promise<string>>();
 const onAccountChange = vi.fn();
 const onScanQR = vi.fn<(onReset?: () => void) => void>();
 
-const TestInput = () => {
+const TestInput = ({ contacts }: { contacts?: TLightningContact[] }) => {
   const [address, setAddress] = useState('');
   return (
     <ReceiverAddressInputField
       accounts={accounts}
+      contacts={contacts}
       inputLabel="Recipient address"
       inputPlaceholder="Address"
       onAccountChange={onAccountChange}
@@ -98,6 +101,31 @@ describe('ReceiverAddressInputField', () => {
       disabled: false, synced: true, fatalError: false, offlineError: null,
     });
     vi.mocked(getReceiveAddressList).mockReturnValue(() => Promise.resolve(receiveAddresses));
+  });
+
+  // Replacing a picked contact's address must never leave its name beside another destination.
+  it.each(['edit', 'paste', 'account'] as const)('clears the picked contact name after %s', async (action) => {
+    render(<TestInput contacts={contacts} />);
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: /Tomas.*tomas@bitbox.cash/ }));
+    fireEvent.blur(screen.getByRole('combobox'));
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveValue('tomas@bitbox.cash');
+    expect(screen.getByText('Tomas')).toBeInTheDocument();
+
+    if (action === 'edit') {
+      fireEvent.input(input, { target: { value: 'edited-address' } });
+    } else if (action === 'paste') {
+      fireEvent.click(getActionButton('paste'));
+    } else {
+      await selectAccount();
+    }
+
+    const expectedAddress = action === 'edit' ? 'edited-address' : action === 'paste' ? 'pasted-address' : 'account-address';
+    await waitFor(() => expect(input).toHaveValue(expectedAddress));
+    fireEvent.blur(screen.getByRole('combobox'));
+    fireEvent.blur(input);
+    expect(screen.queryByText('Tomas')).not.toBeInTheDocument();
   });
 
   // Pasting a new address clears the selected account and restores address editing.
