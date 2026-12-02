@@ -11,6 +11,9 @@ if [ ! -d ../web/build ]; then
     exit 1
 fi
 
+# For reproducible resources, require the commit timestamp exported by env.mk.inc.
+: "${SOURCE_DATE_EPOCH:?missing commit timestamp; build through make}"
+
 echo '<!DOCTYPE RCC><RCC version="1.0"><qresource>' > assets.qrc
 find ../web/build/ -maxdepth 3 -type f | sort | sed -e "s|../web/build/||" | awk '{ print "<file alias=\"" $1 "\">../web/build/" $1 "</file>" '} >> assets.qrc
 
