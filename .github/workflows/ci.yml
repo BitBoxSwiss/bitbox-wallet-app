@@ -50,11 +50,16 @@ jobs:
         run: |
           bash scripts/tests/test_compare_builds.sh
       - name: Install Windows packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nsis osslsigncode 7zip
+        id: packaging
+        run: echo "image=$(bash frontends/qt/windows-release/docker.sh image)" >> "$GITHUB_OUTPUT"
       - name: Test Linux signing and packaging
-        run: python3 frontends/qt/tests/test_sign_windows_release.py
+        env:
+          IMAGE: ${{ steps.packaging.outputs.image }}
+        run: |
+          docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work:ro" "$IMAGE" \
+            python3 -m unittest discover -s frontends/qt/windows-release/tests -p 'test_*.py' -v
+          python3 -m unittest discover -s .github/scripts/tests -v
 
   playwright:
     runs-on: ubuntu-26.04

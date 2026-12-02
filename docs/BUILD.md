@@ -132,26 +132,45 @@ and exits successfully when their contents match; otherwise it reports differenc
 
 ### Sign and package on Linux
 
-On the Linux signing machine, check out the release tag in a trusted clone. On Debian or Ubuntu,
-install the packaging tools:
+On Linux with Docker installed, check out the release tag in a trusted clone. Signing uses
+Jsign's native DigiCert KeyLocker support. Create a private directory outside the clone, such as
+`~/signing`, containing the client authentication certificate as `client.p12` and `signing.env`:
 
-```sh
-sudo apt update
-sudo apt install git python3 nsis osslsigncode 7zip
+```text
+SM_HOST=https://clientauth.one.nl.digicert.com
+SM_CERT_ALIAS=<certificate alias or ID>
+SM_API_KEY=<API key>
+SM_CLIENT_CERT_PASSWORD=<client certificate password>
 ```
+
+Use the **certificate** alias or ID, not the keypair alias. Use unquoted `NAME=value` entries.
+During setup, restrict access with `chmod 700 ~/signing` and
+`chmod 600 ~/signing/signing.env ~/signing/client.p12`.
 
 From the clone's root, set `archive` to the Windows build tarball and run:
 
 ```sh
-work=$(mktemp -d)
-tar -xzf "$archive" -C "$work" &&
-    python3 frontends/qt/sign-windows-release.py /path/to/sign-file "$work"
+./frontends/qt/windows-release/docker.sh sign "$archive" ~/signing
 ```
 
-`sign-file` takes one absolute EXE or DLL path, signs and timestamps it in place, and exits nonzero on failure.
 The script checks the archive's `REVISION` against the checkout and writes
 `BitBox-<APP_VERSION>-win64-installer.exe` to the current directory.
-If NSIS is installed outside `/usr/share/nsis`, set `NSISDIR` to the directory containing `Plugins/`.
+
+### Verify a signed release
+
+Independently rebuild the release's exact source commit on Windows. From that source checkout on
+Linux with Docker installed, set `archive` to the reproduced tarball's absolute path and
+`installer_url` to the released installer's HTTPS URL.
+
+```sh
+./frontends/qt/windows-release/docker.sh verify "$archive" "$installer_url"
+```
+
+This checks that the installer matches the reproduced build apart from signing differences.
+
+Alternatively, use **Actions → Verify Windows release → Run workflow** with a GitHub release page
+or installer URL. Supply `source_ref` for URLs without a release tag. The workflow performs the
+rebuild and verification, and also runs on publication; upload the installer before publishing.
 
 ## Android
 
