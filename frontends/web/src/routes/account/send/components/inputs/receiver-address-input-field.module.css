@@ -6,7 +6,7 @@
   padding-left: calc(var(--space-half) + var(--space-default) + var(--space-default) + var(--space-quarter));
 }
 
-input.inputFieldWithoutPaste,
+.inputFieldWithoutPaste,
 .inputFieldWithIcon.inputFieldWithoutPaste {
   padding-left: 56px;
 }

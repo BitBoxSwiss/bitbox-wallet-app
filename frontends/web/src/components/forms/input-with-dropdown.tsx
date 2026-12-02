@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { forwardRef } from 'react';
+import { forwardRef, useState } from 'react';
 import type { TBaseInputProps } from './types';
 import { useMediaQuery } from '@/hooks/mediaquery';
 import { Dropdown, TGroupedOption, TOption } from '@/components/dropdown/dropdown';
@@ -13,6 +13,7 @@ export type TInputWithDropdownProps<T, TExtra = object> = Omit<TBaseInputProps, 
   onDropdownChange?: (selected: TOption<T>) => void;
   dropdownPlaceholder?: string;
   dropdownTitle?: string;
+  inputContent?: React.ReactNode;
   isOptionDisabled?: (option: TOption<T>) => boolean;
   renderGroupHeader?: (group: TGroupedOption<T, TExtra>) => React.ReactNode;
   renderOptions?: (option: TOption<T>, isSelectedValue: boolean) => React.ReactNode;
@@ -32,13 +33,19 @@ export const InputWithDropdown = forwardRef<HTMLInputElement, TInputWithDropdown
   onDropdownChange,
   dropdownPlaceholder = 'Select...',
   dropdownTitle = '',
+  inputContent,
   isOptionDisabled,
   children,
   renderGroupHeader,
   renderOptions,
+  onFocus,
+  onBlur,
   ...props
 }: TInputWithDropdownProps<any, any>, ref) => {
   const isMobile = useMediaQuery('(max-width: 768px)');
+  const [focused, setFocused] = useState(false);
+  const hasContent = Boolean(inputContent);
+  const showContent = hasContent && !focused;
   return (
     <div className={`
       ${styles.input || ''}
@@ -61,20 +68,37 @@ export const InputWithDropdown = forwardRef<HTMLInputElement, TInputWithDropdown
           {labelSection ? <div className={styles.labelSection}>{labelSection}</div> : null}
         </div>
       ) : null}
-      <div className={styles.inputDropdownWrapper}>
-        <input
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          type={type}
-          className={`${styles.inputField || ''} ${children ? '' : styles.inputFieldWithoutIcon || ''} ${classNameInputField}`}
-          id={id}
-          ref={ref}
-          {...props}
-        />
-        {children}
+      <div className={`${styles.inputDropdownWrapper || ''} ${hasContent ? styles.withContent || '' : ''} ${showContent ? styles.showContent || '' : ''}`}>
+        <div className={styles.inputFieldWrapper}>
+          <input
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            type={type}
+            className={`${styles.inputField || ''} ${children ? '' : styles.inputFieldWithoutIcon || ''} ${classNameInputField}`}
+            id={id}
+            ref={ref}
+            {...props}
+            onFocus={event => {
+              setFocused(true);
+              onFocus?.(event);
+            }}
+            onBlur={event => {
+              setFocused(false);
+              onBlur?.(event);
+            }}
+          />
+          {hasContent && (
+            <div
+              aria-hidden="true"
+              className={`${styles.inputField || ''} ${styles.inputContent || ''} ${children ? '' : styles.inputFieldWithoutIcon || ''} ${classNameInputField}`}>
+              {inputContent}
+            </div>
+          )}
+          {children && <div className={styles.inputActions}>{children}</div>}
+        </div>
         {dropdownOptions.length > 0 && (
-          <div>
+          <div className={styles.dropdownWrapper}>
             <Dropdown
               options={dropdownOptions}
               onChange={(selected) => {
