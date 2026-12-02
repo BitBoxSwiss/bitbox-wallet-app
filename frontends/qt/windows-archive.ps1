@@ -7,10 +7,10 @@ $ErrorActionPreference = 'Stop'
 
 # Use a fixed physical checkout: shells can resolve drive aliases back to host paths.
 # Go's -trimpath does not cover gnark-crypto's shared assembly includes.
-# The fixed-checkout requirement can be lifted once either fix is adopted in our
-# vendored gnark-crypto dependency or pinned Go toolchain:
+# The fixed-checkout requirement can be lifted once any of these is resolved:
 # https://github.com/Consensys-Incorporated/gnark-crypto/pull/981
 # https://github.com/golang/go/issues/83378
+# https://github.com/ethereum/go-ethereum/issues/36278
 # Temporary files and outputs live under the ignored frontends/qt/build directory.
 # Use the verified tools directly at their installation paths.
 # Use QT_ROOT_DIR or MINGW_BIN to identify installations outside the discovered locations.
