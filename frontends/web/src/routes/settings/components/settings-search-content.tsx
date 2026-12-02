@@ -33,6 +33,8 @@ const getSettingsSearchResultURL = (
 
   const pageURLs: Record<Exclude<TSettingsSearchPage, 'device'>, string> = {
     about: '/settings/about',
+    notes: '/settings/manage-notes',
+    'balance-statement': '/settings/balance-statement',
     advanced: '/settings/advanced-settings',
     general: '/settings/general',
     lightning: '/settings/lightning-settings',
@@ -51,9 +53,11 @@ export const SettingsSearchContent = ({
 
   const pageTitles: Record<TSettingsSearchPage, string> = {
     about: t('settings.about'),
+    notes: t('settings.notes.title'),
+    'balance-statement': t('settings.balanceStatement.export.title'),
     advanced: t('settings.advancedSettings'),
     device: t('sidebar.device'),
-    general: t('settings.general'),
+    general: t('sidebar.settings'),
     lightning: t('lightning.settings.title'),
   };
 
