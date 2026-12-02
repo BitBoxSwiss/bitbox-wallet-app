@@ -417,6 +417,12 @@ func (device *Device) nonAtomicBTCSign(
 		switch next.Type {
 		case messages.BTCSignNextResponse_INPUT:
 			inputIndex := next.Index
+			if inputIndex >= uint32(len(tx.Inputs)) {
+				return nil, errp.New("input index out of bounds")
+			}
+			if signatures[inputIndex] != nil {
+				return nil, errp.New("input already signed")
+			}
 			input := tx.Inputs[inputIndex].Input
 
 			inputIsSchnorr := isTaproot(scriptConfigs[input.ScriptConfigIndex])
@@ -471,6 +477,9 @@ func (device *Device) nonAtomicBTCSign(
 			if isInputsPass2 {
 				if !next.HasSignature {
 					return nil, errp.New("unexpected response; expected signature")
+				}
+				if len(next.Signature) != 64 {
+					return nil, errp.New("signature must be 64 bytes")
 				}
 				if !inputIsSchnorr && !performAntiklepto {
 					if err := validateCompactECDSASignature(next.Signature); err != nil {
@@ -559,6 +568,11 @@ func (device *Device) nonAtomicBTCSign(
 				return nil, err
 			}
 		case messages.BTCSignNextResponse_DONE:
+			for _, signature := range signatures {
+				if len(signature) == 0 {
+					return nil, errp.New("missing input signature")
+				}
+			}
 			return &BTCSignResult{
 				Signatures:       signatures,
 				GeneratedOutputs: generatedOutputs,

@@ -83,7 +83,7 @@ func NewDevice(
 func (device *Device) Init(testing bool) error {
 	// Automatically continue upgrading if the previous upgrade was an intermediate upgrade.
 
-	currentFirmwareVersion, _, err := device.Device.Versions()
+	versions, err := device.Device.Versions()
 	if err != nil {
 		return err
 	}
@@ -96,8 +96,8 @@ func (device *Device) Init(testing bool) error {
 	// Loop all but the last firmware.
 	for i := 0; i < len(firmwares)-1; i++ {
 		fwInfo := firmwares[i]
-		if fwInfo.continuesUpgrade(currentFirmwareVersion, device.bootloaderVersion) {
-			device.log.Infof("continuing upgrade on %d", currentFirmwareVersion)
+		if fwInfo.continuesUpgrade(versions.FirmwareVersion, device.bootloaderVersion) {
+			device.log.Infof("continuing upgrade on %d", versions.FirmwareVersion)
 			go func() {
 				if err := device.UpgradeFirmware(); err != nil {
 					device.log.WithError(err).Error("upgrade continuation failed")
@@ -164,7 +164,7 @@ func (device *Device) Status() *Status {
 // being able to upgrade. This is currently the case for intermediate firmware upgrades, which means
 // all bundled firmwares except the latest.
 func (device *Device) firmwareBootRequired() (bool, error) {
-	currentFirmwareVersion, _, err := device.Device.Versions()
+	versions, err := device.Device.Versions()
 	if err != nil {
 		return false, err
 	}
@@ -176,7 +176,7 @@ func (device *Device) firmwareBootRequired() (bool, error) {
 	// Loop all but the last firmware.
 	for i := 0; i < len(firmwares)-1; i++ {
 		fwInfo := firmwares[i]
-		if fwInfo.bootRequired(currentFirmwareVersion, device.bootloaderVersion) {
+		if fwInfo.bootRequired(versions.FirmwareVersion, device.bootloaderVersion) {
 			return true, nil
 		}
 	}
@@ -186,11 +186,11 @@ func (device *Device) firmwareBootRequired() (bool, error) {
 // nextFirmware returns the info of the next available firmware uprade, e.g. the next intermediate
 // upgrade if there is one, or the latest bundled firmware.
 func (device *Device) nextFirmware() (*firmwareInfo, error) {
-	currentFirmwareVersion, _, err := device.Device.Versions()
+	versions, err := device.Device.Versions()
 	if err != nil {
 		return nil, err
 	}
-	return nextFirmware(device.Device.Product(), currentFirmwareVersion)
+	return nextFirmware(device.Device.Product(), versions.FirmwareVersion)
 }
 
 // UpgradeFirmware uploads the next available firmware release to the device. If the previous
@@ -205,11 +205,11 @@ func (device *Device) UpgradeFirmware() error {
 	}
 
 	if firmwareBootRequired {
-		currentFirmwareVersion, _, err := device.Device.Versions()
+		versions, err := device.Device.Versions()
 		if err != nil {
 			device.log.WithError(err).Errorf("firmware boot required before upgrade. product: %s. Could not determine current version", product)
 		} else {
-			device.log.Infof("firmware boot required before upgrade. product: %s, currentVersion: %d", product, currentFirmwareVersion)
+			device.log.Infof("firmware boot required before upgrade. product: %s, currentVersion: %d", product, versions.FirmwareVersion)
 		}
 		return device.Reboot()
 	}
@@ -257,7 +257,7 @@ func (device *Device) Info() (*Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	currentFirmwareVersion, _, err := device.Device.Versions()
+	versions, err := device.Device.Versions()
 	if err != nil {
 		return nil, err
 	}
@@ -280,13 +280,13 @@ func (device *Device) Info() (*Info, error) {
 	// different, we assume it's a broken/interrupted install. This can happen for example when a
 	// new device is shipped with the latest monotonic version pre-set, and the user interrupts
 	// their first install.
-	brokenInstall := latestFirmwareVersion == currentFirmwareVersion &&
+	brokenInstall := latestFirmwareVersion == versions.FirmwareVersion &&
 		!bytes.Equal(currentFirmwareHash, latestFirmwareHash)
 
-	canUpgrade := erased || latestFirmwareVersion > currentFirmwareVersion || brokenInstall
+	canUpgrade := erased || latestFirmwareVersion > versions.FirmwareVersion || brokenInstall
 	device.log.
 		WithField("latestFirmwareVersion", latestFirmwareVersion).
-		WithField("currentFirmwareVersion", currentFirmwareVersion).
+		WithField("currentFirmwareVersion", versions.FirmwareVersion).
 		WithField("currentFirmwareHash", hex.EncodeToString(currentFirmwareHash)).
 		WithField("erased", erased).
 		WithField("brokenInstall", brokenInstall).

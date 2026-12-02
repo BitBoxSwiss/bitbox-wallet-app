@@ -4,7 +4,7 @@ go 1.26.10
 
 require (
 	codeberg.org/go-pdf/fpdf v0.12.0
-	github.com/BitBoxSwiss/bitbox02-api-go v0.0.0-20261116092105-c50467580b7b
+	github.com/BitBoxSwiss/bitbox02-api-go v0.0.0-20261202110150-31f9dafe86b7
 	github.com/BitBoxSwiss/block-client-go v0.0.0-20250813114605-c276f6470c3d
 	github.com/base/go-bip39 v1.1.0
 	github.com/breez/breez-sdk-spark-go v0.28.0
