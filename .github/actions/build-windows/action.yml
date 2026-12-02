@@ -1,0 +1,101 @@
+name: Build Windows
+description: Provision the pinned toolchain and build the checked-out Windows sources
+inputs:
+  installer:
+    description: Also package an unsigned installer
+    default: 'true'
+outputs:
+  build-artifact-id:
+    description: Windows build tarball artifact
+    value: ${{ steps.archive.outputs.artifact-id }}
+  artifact-url:
+    description: Unsigned Windows installer download
+    value: ${{ steps.upload.outputs.artifact-url }}
+runs:
+  using: composite
+  steps:
+    - name: Read Windows toolchain versions
+      id: pins
+      shell: pwsh
+      run: |
+        $pins = Get-Content -Raw frontends/qt/windows-toolchain.json | ConvertFrom-Json
+        "node=$($pins.node.version)" >> $env:GITHUB_OUTPUT
+        "go=$($pins.go.version)" >> $env:GITHUB_OUTPUT
+        "qt=$($pins.qt.version)" >> $env:GITHUB_OUTPUT
+        "arch=$($pins.qt.arch)" >> $env:GITHUB_OUTPUT
+        "modules=$($pins.qt.modules -join ' ')" >> $env:GITHUB_OUTPUT
+    - name: Install Node.js
+      uses: actions/setup-node@v6
+      with:
+        node-version: ${{ steps.pins.outputs.node }}
+    - name: Install Go
+      uses: actions/setup-go@v6
+      with:
+        go-version: ${{ steps.pins.outputs.go }}
+    # We need to install wheel otherwise the below will fail
+    # with "invalid command 'bdist_wheel'"
+    # See https://github.com/jurplel/install-qt-action/issues/281
+    - run: pip install wheel
+      shell: bash
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        version: ${{ steps.pins.outputs.qt }}
+        host: 'windows'
+        target: 'desktop'
+        arch: ${{ steps.pins.outputs.arch }}
+        modules: ${{ steps.pins.outputs.modules }}
+    - name: Provision remaining pinned tools on the hosted runner
+      shell: powershell
+      run: ./.github/scripts/windows-ci-toolchain.ps1
+    - name: Test Windows build checks
+      shell: powershell
+      run: |
+        ./frontends/qt/tests/test-windows-toolchain.ps1
+        ./frontends/qt/tests/test_windows_build.ps1
+    - name: Test build archives
+      shell: bash
+      run: |
+        export PATH="/usr/bin:$PATH"
+        bash scripts/tests/test_compare_builds.sh
+    - name: Copy checkout to the fixed build location
+      shell: powershell
+      run: |
+        if (Test-Path -LiteralPath 'C:\bitbox-wallet-app') {
+          throw 'The CI build destination C:\bitbox-wallet-app already exists.'
+        }
+        # Include .git and initialized submodules; checkout's cleanup still needs the original workspace.
+        # Copy symlinks themselves: Linux packaging links have no target on Windows.
+        robocopy $env:GITHUB_WORKSPACE 'C:\bitbox-wallet-app' /E /SL /R:0 /NFL /NDL /NP
+        # Robocopy codes below 8 indicate success; normalize them for Actions' PowerShell wrapper.
+        if ($LASTEXITCODE -ge 8) {
+          throw "Copying checkout failed (robocopy exit code $LASTEXITCODE)."
+        }
+        exit 0
+    - name: Build Windows artifacts
+      shell: bash
+      env:
+        WINDOWS_INSTALLER: ${{ inputs.installer == 'true' && '1' || '0' }}
+      working-directory: C:\bitbox-wallet-app
+      run: |
+        # Go records untracked files in libserver.dll's vcs.modified flag.
+        changes=$(git status --porcelain)
+        test -z "$changes"
+        # Exercise environment isolation through the same entry point used locally.
+        export CC=unverified-compiler.exe GOFLAGS=-invalid-build-flag QMAKESPEC=invalid-mkspec
+        make qt-windows WINDOWS_INSTALLER="$WINDOWS_INSTALLER"
+    - name: Upload Windows release archive
+      id: archive
+      uses: actions/upload-artifact@v7
+      with:
+        path: C:/bitbox-wallet-app/frontends/qt/build/BitBox-*-win64-build.tar.gz
+        archive: false
+        if-no-files-found: error
+    - name: Upload Installer
+      if: inputs.installer == 'true'
+      id: upload
+      uses: actions/upload-artifact@v7
+      with:
+        path: C:/bitbox-wallet-app/frontends/qt/BitBox-installer.exe
+        name: BitBoxApp-windows-${{ github.sha }}.exe
+        if-no-files-found: error

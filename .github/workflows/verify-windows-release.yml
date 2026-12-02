@@ -1,0 +1,95 @@
+name: Verify Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      installer_url:
+        description: GitHub release page or HTTPS installer URL
+        required: true
+        type: string
+      source_ref:
+        description: Source commit or tag (required for URLs without a release tag)
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      installer-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve release and source commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALLER_URL: ${{ inputs.installer_url }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: python3 .github/scripts/resolve-windows-release.py
+      - name: Download installer
+        env:
+          INSTALLER_URL: ${{ steps.release.outputs.installer_url }}
+        run: |
+          curl --fail --location --proto '=https' --proto-redir '=https' \
+            --output installer.exe "$INSTALLER_URL"
+          if ! file --brief installer.exe | grep -q '^PE32'; then
+            echo "URL did not return a Windows executable" >&2
+            exit 1
+          fi
+      - name: Save installer for verification
+        id: installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: installer.exe
+          archive: false
+          if-no-files-found: error
+
+  rebuild:
+    needs: resolve
+    runs-on: windows-2022
+    outputs:
+      build-artifact-id: ${{ steps.build.outputs.build-artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          submodules: recursive
+      - name: Reproduce Windows build
+        id: build
+        uses: ./.github/actions/build-windows
+        with:
+          installer: 'false'
+
+  verify:
+    needs: [resolve, rebuild]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.rebuild.outputs.build-artifact-id }}
+          path: reproduced
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.resolve.outputs.installer-artifact-id }}
+          path: released
+      - name: Compare release with the source build
+        run: |
+          builds=(reproduced/BitBox-*-win64-build.tar.gz)
+          test "${#builds[@]}" -eq 1
+          # The selected source commit may use either packaging layout.
+          if [ -f frontends/qt/windows-release/docker.sh ]; then
+            bash frontends/qt/windows-release/docker.sh verify "${builds[0]}" released/installer.exe
+          else
+            image=$(bash frontends/qt/build-windows-packaging.sh)
+            docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
+              -v "$GITHUB_WORKSPACE:/work:ro" "$image" \
+              python3 frontends/qt/verify-windows-release.py "${builds[0]}" released/installer.exe
+          fi
