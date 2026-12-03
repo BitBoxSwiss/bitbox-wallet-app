@@ -9,7 +9,7 @@ import { AmountWithUnit } from '@/components/amount/amount-with-unit';
 import { Badge } from '@/components/badge/badge';
 import { Skeleton } from '@/components/skeleton/skeleton';
 import { useMountedRef } from '@/hooks/mount';
-import styles from '../send.module.css';
+import styles from './send.module.css';
 
 const useInvoiceAmount = (amountSat?: number) => {
   const [invoiceAmount, setInvoiceAmount] = useState<TAmountWithConversions>();
