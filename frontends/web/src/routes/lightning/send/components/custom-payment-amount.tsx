@@ -9,7 +9,7 @@ import { Checkbox, NumberInput } from '@/components/forms';
 import { RatesContext } from '@/contexts/RatesContext';
 import { useLoad, useSync } from '@/hooks/api';
 import { useSatFiatAmount } from '../../hooks/use-sat-fiat-amount';
-import styles from '../send.module.css';
+import styles from './send.module.css';
 
 type TProps = {
   children?: ReactNode;
