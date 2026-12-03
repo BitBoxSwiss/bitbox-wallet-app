@@ -235,7 +235,7 @@ export const SelectPaymentInputStep = ({
               requireSendToSelfSupport={false}
             />
           </ViewContent>
-          <ViewButtons>
+          <ViewButtons className={styles.viewButtons}>
             <Button primary type="submit" disabled={submitting || !manualValue.trim()}>
               {t('button.continue')}
             </Button>

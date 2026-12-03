@@ -1,0 +1,9 @@
+@media (max-width: 768px) {
+    .paymentReview {
+        --footer-height: calc(var(--button-height) + 33px);
+        margin-bottom: calc(var(--main-bottom-navigation-space, 0px) + var(--footer-height));
+    }
+    .paymentReview::after {
+        display: none;
+    }
+}
