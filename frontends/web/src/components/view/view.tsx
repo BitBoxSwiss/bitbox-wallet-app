@@ -207,15 +207,21 @@ export const ViewHeader = ({
 type TViewButtonsProps = {
   reverseRow?: boolean;
   children?: ReactNode;
+  className?: string;
 };
 
 /**
  * ViewButtons component use as container for buttons
  */
-export const ViewButtons = ({ reverseRow, children }: TViewButtonsProps) => {
+export const ViewButtons = ({
+  reverseRow,
+  children,
+  className,
+}: TViewButtonsProps) => {
   const classNames = `
     ${style.buttons || ''}
     ${reverseRow && style.reverseRow || ''}
+    ${className || ''}
   `;
   return (
     <div className={classNames}>
