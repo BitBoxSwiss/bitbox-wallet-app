@@ -7,7 +7,7 @@ import { View, ViewButtons, ViewContent } from '@/components/view/view';
 import { UseBackButton } from '@/hooks/backbutton';
 import { SimpleMarkup } from '@/utils/markup';
 import { useContacts } from '../../contacts/use-contacts';
-import styles from '../send.module.css';
+import styles from './send.module.css';
 
 type TProps = {
   address?: string;
