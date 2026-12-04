@@ -78,7 +78,7 @@ jobs:
           chmod +x simulator-bin/simulator
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: frontends/web/package.json
           cache: npm
@@ -208,7 +208,7 @@ jobs:
           # Take Go version to install from go.mod.
           go-version-file: 'go.mod'
       - name: Install Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: frontends/web/package.json
       - name: Set up Python
@@ -274,7 +274,7 @@ jobs:
           mkdir -p $GOPATH/$(dirname $GO_SRC_DIR)
           cp -a ${{github.workspace}} $GOPATH/$(dirname $GO_SRC_DIR)
       - name: Install Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: frontends/web/package.json
       - name: Build iOS app
@@ -307,7 +307,7 @@ jobs:
           "arch=$($pins.qt.arch)" >> $env:GITHUB_OUTPUT
           "modules=$($pins.qt.modules -join ' ')" >> $env:GITHUB_OUTPUT
       - name: Install Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ steps.pins.outputs.node }}
       - name: Install Go
