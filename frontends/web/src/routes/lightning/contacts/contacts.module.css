@@ -1,3 +1,16 @@
+.contact {
+    align-items: center;
+    display: flex;
+    gap: var(--space-quarter);
+    min-width: 0;
+}
+
+.contactIcon {
+    flex-shrink: 0;
+    height: 20px;
+    width: 20px;
+}
+
 .form {
     display: flex;
     flex: 1;

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { alertUser } from '@/components/alert/Alert';
 import { TGroupedOption, TOption } from '@/components/dropdown/dropdown';
 import { InputWithDropdown } from '@/components/forms/input-with-dropdown';
+import { LightningContact } from '@/components/lightning-contact/lightning-contact';
 import * as accountApi from '@/api/account';
 import { getReceiveAddressList, TAccount } from '@/api/account';
 import type { TLightningContact } from '@/api/lightning';
@@ -58,9 +59,13 @@ const AccountOption = ({ option, isSelectedValue }: Props) => {
           <ContactLight aria-hidden alt="" className={`show-in-darkmode ${styles.coinLogo || ''}`} />
         </>
       ) : <Logo coinCode={option.value.coinCode} alt={option.value.coinName} className={styles.coinLogo} />}
-      <span className={isSelectedValue ? styles.accountName : ''}>
-        {option.label}
-      </span>
+      {'address' in option.value ? (
+        <LightningContact name={option.value.name} address={option.value.address} />
+      ) : (
+        <span className={isSelectedValue ? styles.accountName : ''}>
+          {option.label}
+        </span>
+      )}
       {option.disabled && <span className={styles.spinner}><SpinnerRingAnimated /></span>}
     </div>
   );
@@ -87,9 +92,11 @@ export const ReceiverAddressWrapper = ({
   const mounted = useMountedRef();
   const isMobile = useMediaQuery('(max-width: 768px)');
   const [selectedAccount, setSelectedAccount] = useState<TOption<TAccount | null> | null>(null);
+  const [selectedContact, setSelectedContact] = useState<TLightningContact | null>(null);
   const accountSelectionRequest = useRef(0);
   const accountCodes = useMemo(() => accounts?.map(account => account.code) ?? [], [accounts]);
   const accountSyncStatus = useAccountStatuses(accountCodes);
+  const contact = selectedContact?.address === recipientAddress ? selectedContact : undefined;
 
   const toAccountOption = (account: TAccount): TAccountOption => {
     const accountNumber = getDisplayAccountNumber(account.accountNumber);
@@ -166,6 +173,7 @@ export const ReceiverAddressWrapper = ({
       const receiveAddresses = result.addresses;
       if (receiveAddresses.length > 0 && receiveAddresses[0].addresses.length > 0) {
         setSelectedAccount(selectedOption);
+        setSelectedContact(null);
         const address = receiveAddresses[0].addresses[0].address;
         onInputChange(address);
         onAccountChange?.(selectedAccountValue);
@@ -178,6 +186,7 @@ export const ReceiverAddressWrapper = ({
   const handleReset = useCallback(() => {
     accountSelectionRequest.current++;
     setSelectedAccount(null);
+    setSelectedContact(null);
     if (selectedAccount !== null) {
       onInputChange('');
     }
@@ -195,11 +204,13 @@ export const ReceiverAddressWrapper = ({
         placeholder={inputPlaceholder ?? t('send.address.placeholder')}
         onInput={(e: ChangeEvent<HTMLInputElement>) => {
           accountSelectionRequest.current++;
+          setSelectedContact(null);
           onInputChange(e.target.value);
         }}
         value={recipientAddress}
         readOnly={selectedAccount !== null}
         autoFocus={autoFocus ?? !isMobile}
+        inputContent={contact?.name ? <LightningContact name={contact.name} address={recipientAddress} truncate /> : undefined}
         dropdownOptions={accountOptions}
         dropdownValue={selectedAccount}
         onDropdownChange={(selected) => {
@@ -208,6 +219,7 @@ export const ReceiverAddressWrapper = ({
             if ('address' in option.value) {
               accountSelectionRequest.current++;
               setSelectedAccount(null);
+              setSelectedContact(option.value);
               onInputChange(option.value.address);
               onAccountChange?.(null);
             } else {
