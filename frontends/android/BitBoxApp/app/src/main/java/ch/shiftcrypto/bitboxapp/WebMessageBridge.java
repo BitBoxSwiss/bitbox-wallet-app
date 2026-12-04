@@ -87,7 +87,11 @@ public class WebMessageBridge implements WebViewCompat.WebMessageListener {
             JSONObject payload = new JSONObject(data);
             String type = payload.optString("type", "");
             if ("backendCall".equals(type)) {
-                Mobileserver.backendCall(payload.getInt("queryID"), payload.getString("query"));
+                int queryID = payload.getInt("queryID");
+                if (!isWebQueryID(queryID)) {
+                    return;
+                }
+                Mobileserver.backendCall(queryID, payload.getString("query"));
                 return;
             }
             if ("readClipboard".equals(type)) {
@@ -102,6 +106,10 @@ public class WebMessageBridge implements WebViewCompat.WebMessageListener {
         } catch (Exception e) {
             Util.log("Failed to handle web message: " + e.getMessage());
         }
+    }
+
+    static boolean isWebQueryID(int queryID) {
+        return queryID > 0;
     }
 
     private boolean isTrustedMainFrame(Uri sourceOrigin, boolean isMainFrame) {
