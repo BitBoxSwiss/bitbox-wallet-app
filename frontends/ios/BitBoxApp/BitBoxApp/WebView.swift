@@ -38,6 +38,16 @@ let scheme = "qrc"
 class JavascriptBridge: NSObject, WKScriptMessageHandler {
     weak var webView: WKWebView?
 
+    static func backendCall(from body: Any) -> (queryID: Int, query: String)? {
+        guard let body = body as? [String: Any],
+              let queryID = body["queryID"] as? Int,
+              queryID > 0,
+              let query = body["query"] as? String else {
+            return nil
+        }
+        return (queryID, query)
+    }
+
     private func isTrustedMainFrameMessage(_ message: WKScriptMessage) -> Bool {
         guard message.frameInfo.isMainFrame else {
             return false
@@ -49,10 +59,8 @@ class JavascriptBridge: NSObject, WKScriptMessageHandler {
         guard isTrustedMainFrameMessage(message) else {
             return
         }
-        if message.name == "goCall", let body = message.body as? [String: AnyObject] {
-            let queryID = body["queryID"] as! Int
-            let query = body["query"] as! String
-            MobileserverBackendCall(queryID, query)
+        if message.name == "goCall", let call = Self.backendCall(from: message.body) {
+            MobileserverBackendCall(call.queryID, call.query)
         } else if message.name == "appReady" {
             DispatchQueue.main.async {
                 UIView.animate(withDuration: 0.3) {
