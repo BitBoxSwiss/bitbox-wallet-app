@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Firefish</title>
+
+<link href="./firefish.css" rel="stylesheet">
+
+<div class="firefish-widget" id="firefish-widget-container">
+
+</div>
+
+<script lang="js">
+  // NOTE: please note this static page is for development purposes only and may not be in sync with the actual version
+  ;(() => {
+    // Abort if not embedded in another context
+    if (window.top === window) {
+      showError('Unexpected error');
+      return;
+    }
+
+    const firefishOrigin = 'https://widget.firefish.io';
+    let firefishIframe;
+    let appOrigin;
+
+    const onMessage = (event) => {
+      let data;
+      try {
+        data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+      } catch {
+        return;
+      }
+      switch (data?.event) {
+        case 'configuration': {
+          // Older desktop/mobile apps can have native or opaque origins. Authenticate
+          // the parent window first, then retain its origin for subsequent messages.
+          if (event.source !== window.parent || (appOrigin !== undefined && event.origin !== appOrigin)) {
+            return;
+          }
+          const {
+            // ref,
+            // utm,
+            // partnerId,
+            widgetUrl,
+          } = data || {};
+
+          if ( // ensure critical parameters are available
+            // !ref
+            // || !utm
+            !widgetUrl
+          ) {
+            // showError(`Unexpected error:
+            //   ${!ref ? 'Referral code missing' : ''}
+            //   ${!utm_source ? 'UTM source missing' : ''}
+            //   ${missingRefundAddress ? 'Refund address missing' : ''}
+            //   ${!paymentMethods ? 'Payment method missing' : ''}
+            // `);
+            showError(`Unexpected error:
+              ${!widgetUrl ? 'widgetUrl source missing' : ''}
+            `);
+            return;
+          }
+
+          appOrigin = event.origin;
+          const firefishUrl = new URL(firefishOrigin);
+
+          firefishUrl.search = new URLSearchParams({
+            currency: 'EUR',
+            currencyOptions: ['EUR', 'CZK', 'USDC'],
+            partner: 'your-partner-id',
+            ref: 'homepage',
+            locale: 'en-US',
+            // ref: ref,
+            // utm_source: utm_source,
+            // theme: theme,
+          }).toString();
+          
+          const iframe = document.createElement('iframe');
+          iframe.src = firefishUrl;
+          iframe.title = "Firefish";
+          iframe.width="100%"
+          iframe.height="100%"
+          iframe.sandbox = "allow-same-origin allow-popups allow-scripts allow-forms";
+          if (firefishIframe) {
+            firefishIframe.remove();
+          }
+          firefishIframe = iframe;
+          document.getElementById('firefish-widget-container').appendChild(iframe);
+
+          break;
+        }
+        default: {
+          break;
+        }
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+
+    // Request the parent to send attributes
+    window.parent.postMessage({
+      event: 'request-configuration'
+    }, '*');
+
+    function showError(message) {
+      document.body.append(
+        Object.assign(document.createElement('h1'), {
+          style: 'color: red; padding: 1rem;',
+          textContent: message,
+        })
+      );
+    }
+
+  })();
+</script>
