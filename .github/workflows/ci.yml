@@ -203,7 +203,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           # Take Go version to install from go.mod.
           go-version-file: 'go.mod'
@@ -261,7 +261,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           # Take Go version to install from go.mod.
           go-version-file: 'go.mod'
@@ -311,7 +311,7 @@ jobs:
         with:
           node-version: ${{ steps.pins.outputs.node }}
       - name: Install Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.pins.outputs.go }}
       # We need to install wheel otherwise the below will fail
@@ -432,7 +432,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
       - name: Run simulator tests
