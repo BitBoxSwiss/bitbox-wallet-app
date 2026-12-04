@@ -17,7 +17,7 @@ export type TMarketDeal = {
   isHidden?: boolean;
 };
 
-export type TVendorName = 'moonpay' | 'pocket' | 'pocket-otc' | 'btcdirect' | 'btcdirect-otc' | 'bitrefill' | 'swapkit';
+export type TVendorName = 'moonpay' | 'pocket' | 'pocket-otc' | 'btcdirect' | 'btcdirect-otc' | 'bitrefill' | 'firefish' | 'swapkit';
 
 export type TMarketDeals = {
   vendorName: TVendorName;
@@ -37,7 +37,7 @@ export type TMarketError = {
 
 export type TMarketDealsResponse = TMarketDealsList | TMarketError;
 
-export type TMarketAction = 'buy' | 'sell' | 'spend' | 'swap' | 'otc';
+export type TMarketAction = 'buy' | 'sell' | 'spend' | 'swap' | 'otc' | 'loan';
 
 export const getMarketDeals = (
   action: TMarketAction,
@@ -104,7 +104,7 @@ export const getBTCDirectInfo = async (action: TMarketAction, code: string): Pro
 type TBitrefillInfoResponse = {
   success: true;
   url: string;
-  widgetUrl: string;
+  widgetUrl: string; // difference?
   ref: string;
   address: string | null;
 } | {
@@ -117,6 +117,31 @@ export const getBitrefillInfo = (
   code: string,
 ): Promise<TBitrefillInfoResponse> => {
   return apiGet(`market/bitrefill/info/${action}/${code}`);
+};
+
+type TFirefishInfoResponse = {
+  success: true;
+  url: string;
+  widgetUrl: string;
+  // partnerId: string;
+  // ref: string;
+  // utm: string;
+  // address: string | null;
+} | {
+  success: false;
+  errorMessage: string;
+};
+
+export const getFirefishInfo = (
+  action: TMarketAction,
+  code: string,
+): Promise<TFirefishInfoResponse> => {
+  console.log(action, code);
+  return Promise.resolve({
+    success: true,
+    url: import.meta.env.PROD ? 'https://bitboxapp.shiftcrypto.io/widgets/firefish/v0/firefish.html' : '/firefish/firefish.html',
+    widgetUrl: 'https://widget.firefish.io',
+  });
 };
 
 export type TMarketVendors = {

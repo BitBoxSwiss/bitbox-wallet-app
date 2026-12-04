@@ -74,6 +74,9 @@ export const Bitrefill = () => {
   const hasOnlyBTCAccounts = activeAccounts.every(({ coinCode }) => isBitcoinOnly(coinCode));
   useMarketIframeActive(!lightningPaymentInput && !!paymentMethod && !!config && agreedTerms && bitrefillInfo?.success === true);
 
+  if (bitrefillInfo?.success) {
+    console.log(bitrefillInfo.url, bitrefillInfo.widgetUrl);
+  }
   const closeLightningPayment = useCallback((error?: string) => {
     setLightningPaymentInput(undefined);
     setPendingPayment(false);
