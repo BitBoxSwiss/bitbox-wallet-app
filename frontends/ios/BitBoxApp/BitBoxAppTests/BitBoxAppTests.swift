@@ -251,6 +251,18 @@ final class LightningWidgetSyncTests: XCTestCase {
 final class BitBoxAppTests: XCTestCase {
     private var helper: LightningEncryptionHelper!
 
+    // Web requests must stay in the positive namespace so they cannot impersonate native requests.
+    func testJavascriptBridgeAcceptsOnlyPositiveBackendQueryIDs() throws {
+        let query = #"{"method":"GET","endpoint":"config"}"#
+        let call = try XCTUnwrap(JavascriptBridge.backendCall(from: ["queryID": 1, "query": query]))
+        XCTAssertEqual(call.queryID, 1)
+        XCTAssertEqual(call.query, query)
+        XCTAssertNil(JavascriptBridge.backendCall(from: ["queryID": 0, "query": query]))
+        XCTAssertNil(JavascriptBridge.backendCall(from: ["queryID": -1, "query": query]))
+        XCTAssertNil(JavascriptBridge.backendCall(from: ["queryID": "1", "query": query]))
+        XCTAssertNil(JavascriptBridge.backendCall(from: ["queryID": 1, "query": 1]))
+    }
+
     // Repeated lifecycle events must keep one opaque launch-screen cover above native sheets.
     @MainActor
     func testPrivacyScreenReusesLaunchScreenWithoutTakingFocus() throws {
