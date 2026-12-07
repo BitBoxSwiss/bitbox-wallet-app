@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Reorganize settings into Manage, with separate sections for notes, balance statements, devices, and app preferences
 - Show a clear error and allow retrying when Bitsurance is unavailable
 - Lightning: validate Lightning addresses before saving
 - Android & iOS: add a Home Screen widget for receiving payments with a Lightning address

@@ -1,92 +1,111 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useAppState } from '@/contexts/app-state-context';
-import { Main, Header, GuideWrapper, GuidedContent } from '@/components/layout';
+import { Main, GuideWrapper, GuidedContent } from '@/components/layout';
 import { View, ViewContent } from '@/components/view/view';
+import { AdvancedSettingsIcon, AdvancedSettingsIconDark } from '@/components/icon';
+import { Guide } from '@/components/guide/guide';
+import { Entry } from '@/components/guide/entry';
+import { SubTitle } from '@/components/title';
+import { useDarkmode } from '@/hooks/darkmode';
+import { useMediaQuery } from '@/hooks/mediaquery';
+import { Navigate, useSearch } from '@/utils/router-compatability';
+import { SimpleMarkup } from '@/utils/markup';
 import { DarkmodeToggleSetting } from './components/appearance/darkmodeToggleSetting';
-import { NotesImport } from './components/appearance/notesImport';
-import { NotesExport } from './components/appearance/notesExport';
-import { ExportBalanceStatementSetting } from './components/appearance/export-balance-statement-setting';
 import { DefaultCurrencyDropdownSetting } from './components/appearance/defaultCurrencyDropdownSetting';
 import { LanguageDropdownSetting } from './components/appearance/languageDropdownSetting';
 import { ActiveCurrenciesDropdownSetting } from './components/appearance/activeCurrenciesDropdownSetting';
 import { PortfolioPercentageDropdownSetting } from './components/appearance/portfolioPercentageDropdownSetting';
-import { WithSettingsTabs } from './components/tabs';
-import { Guide } from '@/components/guide/guide';
-import { Entry } from '@/components/guide/entry';
+import { AdvancedSettingsContent, AdvancedSettingsGuideEntries } from './components/advanced-settings-content';
+import { ManageHeader } from './components/manage-header';
+import { Tab, WithSettingsTabs } from './components/tabs';
 import { SettingsContent, type TSettingsContentSection } from './components/settings-content';
-import { SubTitle } from '@/components/title';
-import { isBalanceStatementSettingVisible, isNotesSettingsVisible } from './settings-availability';
-import { SimpleMarkup } from '@/utils/markup';
+import { SETTINGS_HIGHLIGHT_QUERY_PARAM } from './settings-search';
 
-export const General = () => {
+type TProps = {
+  showAdvanced?: boolean;
+};
+
+export const General = ({ showAdvanced = false }: TProps) => {
   const { t } = useTranslation();
+  const isMobile = useMediaQuery('(max-width: 768px)');
+  const search = useSearch();
+  const highlightedItem = new URLSearchParams(search).get(SETTINGS_HIGHLIGHT_QUERY_PARAM);
+  // Preserve links to actions that now have their own Manage destination.
+  const movedDestination = (
+    highlightedItem === 'export-notes' || highlightedItem === 'import-notes'
+      ? '/settings/manage-notes'
+      : highlightedItem === 'export-balance-statement' ? '/settings/balance-statement' : undefined
+  );
+
+  if (movedDestination) {
+    return <Navigate replace to={`${movedDestination}?${search}`} />;
+  }
+
   return (
     <GuideWrapper>
       <GuidedContent>
         <Main>
-          <Header
-            variant="navigation"
-            desktopTitle={t('sidebar.settings')}
-            hideSidebarToggler
-            mobileBackButton
-            title={t('settings.general')}
-          />
+          <ManageHeader title={t('sidebar.settings')} />
           <View fullscreen={false}>
             <ViewContent>
               <WithSettingsTabs hideMobileMenu>
-                <GeneralSettingsContent />
+                <GeneralSettingsContent showAdvanced={showAdvanced} />
               </WithSettingsTabs>
             </ViewContent>
           </View>
         </Main>
       </GuidedContent>
-      <GeneralGuide />
+      <GeneralGuide includeAdvanced={!isMobile} />
     </GuideWrapper>
-
   );
 };
 
-export const GeneralSettingsContent = () => {
+export const GeneralSettingsContent = ({ showAdvanced = false }: TProps) => {
   const { t } = useTranslation();
-  const { activeAccounts, hasAccounts, hasLightningAccount } = useAppState();
+  const isMobile = useMediaQuery('(max-width: 768px)');
+  const { isDarkMode } = useDarkmode();
+  const advancedRef = useRef<HTMLDivElement>(null);
 
-  const sections: TSettingsContentSection[] = [
-    {
-      id: 'appearance',
-      items: [
-        { id: 'language', content: <LanguageDropdownSetting /> },
-        { id: 'default-currency', content: <DefaultCurrencyDropdownSetting /> },
-        { id: 'active-currencies', content: <ActiveCurrenciesDropdownSetting /> },
-        { id: 'portfolio-percentage', content: <PortfolioPercentageDropdownSetting /> },
-        { id: 'dark-mode', content: <DarkmodeToggleSetting /> },
-      ],
-      title: <SubTitle>{t('settings.appearance')}</SubTitle>,
-    },
-    ...(isNotesSettingsVisible(hasAccounts, hasLightningAccount) ? [{
-      id: 'notes',
-      items: [
-        { id: 'export-notes', content: <NotesExport /> },
-        { id: 'import-notes', content: <NotesImport /> },
-      ],
-      title: <SubTitle className="m-top-default">{t('settings.notes.title')}</SubTitle>,
-    }] : []),
-    ...(isBalanceStatementSettingVisible(hasAccounts) ? [{
-      id: 'other',
-      items: [
-        { id: 'export-balance-statement', content: <ExportBalanceStatementSetting accounts={activeAccounts} /> },
-      ],
-      title: <SubTitle className="m-top-default">{t('settings.other')}</SubTitle>,
-    }] : []),
-  ];
+  useEffect(() => {
+    if (showAdvanced && !isMobile) {
+      advancedRef.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [isMobile, showAdvanced]);
+
+  const sections: TSettingsContentSection[] = [{
+    id: 'appearance',
+    items: [
+      { id: 'language', content: <LanguageDropdownSetting /> },
+      { id: 'default-currency', content: <DefaultCurrencyDropdownSetting /> },
+      { id: 'active-currencies', content: <ActiveCurrenciesDropdownSetting /> },
+      { id: 'portfolio-percentage', content: <PortfolioPercentageDropdownSetting /> },
+      { id: 'dark-mode', content: <DarkmodeToggleSetting /> },
+    ],
+    title: <SubTitle>{t('settings.appearance')}</SubTitle>,
+  }];
 
   return (
-    <SettingsContent sections={sections} />
+    <>
+      <SettingsContent sections={sections} />
+      {isMobile ? (
+        <Tab
+          icon={isDarkMode ? <AdvancedSettingsIcon width={18} height={18} /> : <AdvancedSettingsIconDark width={18} height={18} />}
+          name={t('settings.advancedSettings')}
+          url="/settings/advanced-settings"
+        />
+      ) : (
+        <div ref={advancedRef}>
+          <SubTitle className="m-top-default">{t('settings.advancedSettings')}</SubTitle>
+          <AdvancedSettingsContent />
+        </div>
+      )}
+    </>
   );
 };
 
-const GeneralGuide = () => {
+const GeneralGuide = ({ includeAdvanced }: { includeAdvanced: boolean }) => {
   const { t } = useTranslation();
 
   return (
@@ -118,6 +137,7 @@ const GeneralGuide = () => {
           />
         </ul>
       </Entry>
+      {includeAdvanced && <AdvancedSettingsGuideEntries />}
     </Guide>
   );
 };

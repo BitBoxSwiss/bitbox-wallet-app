@@ -14,8 +14,6 @@ import { SettingsSearchContent } from './settings-search-content';
 import { Button, SearchInput } from '@/components/forms';
 import { useSettingsSearch } from '../use-settings-search';
 import {
-  AdvancedSettingsIcon,
-  AdvancedSettingsIconDark,
   RedDot,
   CogLight,
   CogDark,
@@ -26,8 +24,13 @@ import {
   USBLight,
   USBDark,
   LoupeBlue,
+  PasteDark,
+  PasteLight,
+  OutlinedUploadDark,
+  OutlinedUploadLight,
 } from '@/components/icon';
 import { useMediaQuery } from '@/hooks/mediaquery';
+import { isNotesSettingsVisible, isBalanceStatementSettingVisible } from '../settings-availability';
 import styles from './tabs.module.css';
 
 type TWithSettingsTabsProps = {
@@ -126,6 +129,7 @@ type TTab = {
   hideMobileMenu?: boolean;
   canUpgrade?: boolean;
   icon?: ReactNode;
+  activePaths?: string[];
 };
 
 export const Tab = ({
@@ -134,8 +138,9 @@ export const Tab = ({
   hideMobileMenu,
   canUpgrade,
   icon,
+  activePaths = [],
 }: TTab) => {
-  const [, navigate] = useLocation();
+  const [pathname, navigate] = useLocation();
   const isMobile = useMediaQuery('(max-width: 768px)');
 
   const upgradeDot = (
@@ -159,7 +164,7 @@ export const Tab = ({
   );
 
   if (!hideMobileMenu) {
-    // Will only be shown on mobile (index/general settings page)
+    // Manage destinations are rows on mobile and tabs on desktop.
     return (
       <div key={url} className="show-on-small">
         <SettingsItem
@@ -174,8 +179,9 @@ export const Tab = ({
   return (
     <NavLink
       key={url}
-      className={({ isActive }) => isActive ? `${styles.active || ''} hide-on-small` : 'hide-on-small'}
+      className={({ isActive }) => isActive || activePaths.includes(pathname) ? `${styles.active || ''} hide-on-small` : 'hide-on-small'}
       to={url}
+      aria-current={pathname === url || activePaths.includes(pathname) ? 'page' : undefined}
     >
       {isMobile ? settingName : name}
       {upgradeDot}
@@ -206,17 +212,10 @@ type TTabs = {
 export const Tabs = ({ hideMobileMenu }: TTabs) => {
   const { t } = useTranslation();
   const { isDarkMode } = useDarkmode();
-  const { deviceIDs, devices, hasAccounts } = useAppState();
+  const { deviceIDs, devices, hasAccounts, hasLightningAccount } = useAppState();
 
   return (
     <div className={styles.container}>
-      <Tab
-        icon={isDarkMode ? <CogLight className={styles.tabIcon} /> : <CogDark className={styles.tabIcon} />}
-        key="general"
-        hideMobileMenu={hideMobileMenu}
-        name={t('settings.general')}
-        url="/settings/general"
-      />
       {hasAccounts ? (
         <Tab
           icon={isDarkMode ? <AccountsIconLight className={styles.tabIcon} /> : <AccountsIconDark className={styles.tabIcon} />}
@@ -232,6 +231,14 @@ export const Tabs = ({ hideMobileMenu }: TTabs) => {
           hideMobileMenu={hideMobileMenu}
           name={t('manageAccounts.title')}
           url="/settings/no-accounts"
+        />
+      )}
+      {isNotesSettingsVisible(hasAccounts, hasLightningAccount) && (
+        <Tab
+          icon={isDarkMode ? <PasteLight className={styles.tabIcon} /> : <PasteDark className={styles.tabIcon} />}
+          hideMobileMenu={hideMobileMenu}
+          name={t('settings.notes.title')}
+          url="/settings/manage-notes"
         />
       )}
       {deviceIDs.length ? deviceIDs.map(id => (
@@ -253,19 +260,27 @@ export const Tabs = ({ hideMobileMenu }: TTabs) => {
           url="/settings/no-device-connected"
         />
       )}
-      <Tab
-        icon={isDarkMode ? <AdvancedSettingsIcon className={styles.tabIcon} /> : <AdvancedSettingsIconDark className={styles.tabIcon} />}
-        key="advanced-settings"
-        hideMobileMenu={hideMobileMenu}
-        name={t('settings.advancedSettings')}
-        url="/settings/advanced-settings"
-      />
+      {isBalanceStatementSettingVisible(hasAccounts) && (
+        <Tab
+          icon={isDarkMode ? <OutlinedUploadLight className={styles.tabIcon} /> : <OutlinedUploadDark className={styles.tabIcon} />}
+          hideMobileMenu={hideMobileMenu}
+          name={t('settings.balanceStatement.export.title')}
+          url="/settings/balance-statement"
+        />
+      )}
       <Tab
         icon={isDarkMode ? <InfoIconLight className={styles.tabIcon} /> : <InfoIconDark className={styles.tabIcon} />}
         key="about"
         hideMobileMenu={hideMobileMenu}
         name={t('settings.about')}
         url="/settings/about"
+      />
+      <Tab
+        icon={isDarkMode ? <CogLight className={styles.tabIcon} /> : <CogDark className={styles.tabIcon} />}
+        hideMobileMenu={hideMobileMenu}
+        name={t('sidebar.settings')}
+        url="/settings/general"
+        activePaths={['/settings/advanced-settings', '/settings/electrum', '/settings/lightning-settings']}
       />
     </div>
   );

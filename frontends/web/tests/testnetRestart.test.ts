@@ -32,8 +32,8 @@ test('Testnet mode', async ({ page, host, frontendPort, servewalletPort }, testI
     const body = page.locator('body');
     await expect(body).not.toContainText('Testnet');
 
-    await page.getByRole('link', { name: 'Settings' }).click();
-    await page.getByRole('link', { name: 'Advanced settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Start testnet mode' }).click();
 
   });
@@ -73,8 +73,8 @@ test('Testnet mode', async ({ page, host, frontendPort, servewalletPort }, testI
   });
 
   await test.step('Disable testnet mode', async () => {
-    await page.getByRole('link', { name: 'Settings' }).click();
-    await page.getByRole('link', { name: 'Advanced settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Exit testnet mode' }).click();
   });
 

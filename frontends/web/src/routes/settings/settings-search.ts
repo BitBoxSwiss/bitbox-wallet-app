@@ -32,9 +32,9 @@ type TGetSettingsSearchItemsArgs = {
   t: TFunction;
 };
 
-export type TSettingsSearchPage = 'general' | 'device' | 'advanced' | 'lightning' | 'about';
+export type TSettingsSearchPage = 'general' | 'device' | 'advanced' | 'lightning' | 'about' | 'notes' | 'balance-statement';
 
-export const SETTINGS_SEARCH_PAGE_ORDER: TSettingsSearchPage[] = ['general', 'device', 'advanced', 'lightning', 'about'];
+export const SETTINGS_SEARCH_PAGE_ORDER: TSettingsSearchPage[] = ['notes', 'device', 'balance-statement', 'about', 'general', 'advanced', 'lightning'];
 export const SETTINGS_HIGHLIGHT_QUERY_PARAM = 'settingsHighlight';
 
 type TSettingsSearchContext = TGetSettingsSearchItemsArgs & {
@@ -191,21 +191,21 @@ const SETTINGS_SEARCH_DESCRIPTORS: TSettingsSearchDescriptor[] = [
     isAvailable: ({ hasAccounts, isLightningEnabled }) => isNotesSettingsVisible(hasAccounts, isLightningEnabled),
     getTitle: ({ t }) => t('settings.notes.export.title'),
     getDescription: ({ t }) => t('settings.notes.export.description'),
-    page: 'general',
+    page: 'notes',
   },
   {
     id: 'import-notes',
     isAvailable: ({ hasAccounts, isLightningEnabled }) => isNotesSettingsVisible(hasAccounts, isLightningEnabled),
     getTitle: ({ t }) => t('settings.notes.import.title'),
     getDescription: ({ t }) => t('settings.notes.import.description'),
-    page: 'general',
+    page: 'notes',
   },
   {
     id: 'export-balance-statement',
     isAvailable: ({ hasAccounts }) => isBalanceStatementSettingVisible(hasAccounts),
     getTitle: ({ t }) => t('settings.balanceStatement.export.title'),
     getDescription: ({ t }) => t('settings.balanceStatement.export.description'),
-    page: 'general',
+    page: 'balance-statement',
   },
   {
     id: 'test-wallet',
@@ -377,6 +377,8 @@ export const filterSettingsSearchItems = (
 export const groupSearchResultsByPage = (searchResults: TSettingsSearchItem[]) => {
   const searchResultsByPage: Record<TSettingsSearchPage, TSettingsSearchItem[]> = {
     about: [],
+    notes: [],
+    'balance-statement': [],
     advanced: [],
     device: [],
     general: [],
