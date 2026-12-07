@@ -225,6 +225,15 @@
   text-align: center;
 }
 
+.galleryError {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 76px);
+  left: var(--space-default);
+  right: var(--space-default);
+  z-index: 3;
+  pointer-events: none;
+}
+
 .processingOverlay {
   position: absolute;
   inset: 0;
