@@ -249,3 +249,15 @@
         --size-default: min(1.6rem, 28px);
     }
 }
+
+/*
+ * Pass the app's theme to embedded pages, e.g. vendor widgets. An iframe's document resolves
+ * prefers-color-scheme from the color-scheme of its iframe element, which inherits it from here.
+ */
+.dark-mode {
+    color-scheme: dark;
+}
+
+.light-mode {
+    color-scheme: light;
+}
