@@ -113,6 +113,7 @@ const MarketContent = ({
   const spendDealsResponse = useLoad(selectedAccount ? () => marketAPI.getMarketDeals('spend', selectedAccount, selectedRegion) : null, [selectedAccount, selectedRegion]);
   const swapDealsResponse = useLoad(selectedAccount ? () => marketAPI.getMarketDeals('swap', selectedAccount, selectedRegion) : null, [selectedAccount, selectedRegion]);
   const otcDealsResponse = useLoad(selectedAccount ? () => marketAPI.getMarketDeals('otc', selectedAccount, selectedRegion) : null, [selectedAccount, selectedRegion]);
+  const loanDealsResponse = useLoad(selectedAccount ? () => marketAPI.getMarketDeals('loan', selectedAccount, selectedRegion) : null, [selectedAccount, selectedRegion]);
 
   const promptConnectKeystore = async (
     accountCode: TAccountCode,
@@ -158,6 +159,8 @@ const MarketContent = ({
       return swapDealsResponse;
     case 'otc':
       return otcDealsResponse;
+    case 'loan':
+      return loanDealsResponse;
     }
   };
 
@@ -173,6 +176,8 @@ const MarketContent = ({
       return t('buy.exchange.swapServices');
     case 'otc':
       return 'OTC';
+    case 'loan':
+      return t('generic.loan');
     }
   };
 
@@ -212,6 +217,10 @@ const MarketContent = ({
     }
     const requiredFeature = getRequiredKeystoreFeature(vendor, activeTab, account.coinCode);
     if (!await promptConnectKeystore(selectedAccount, requiredFeature)) {
+      return;
+    }
+    if (activeTab === 'loan') {
+      navigate(`/market/${vendor}/${activeTab}/${selectedAccount}`);
       return;
     }
     navigate(`/market/${vendor}/${activeTab}/${selectedAccount}/${selectedRegion}`);
@@ -305,7 +314,7 @@ const MarketContent = ({
                     )}
 
                     <div className={style.offeringContainer}>
-                      {(activeTab === 'swap' || !!selectedAccount) && (
+                      {(activeTab === 'swap' || activeTab === 'loan' || !!selectedAccount) && (
                         <label className={style.label}>{getServicesLabel(activeTab)}</label>
                       )}
                       {selectedAccount === undefined ? <Spinner /> : (
