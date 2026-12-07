@@ -3,10 +3,9 @@
 LIBNAME=libserver
 MACOS_MIN_VERSION := 12.0
 
-ENV_MK_PATH := $(abspath $(lastword $(MAKEFILE_LIST)))
-ENV_MK_ROOT := $(dir $(ENV_MK_PATH))
+ENV_MK_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 
-APP_VERSION := $(strip $(shell cat "$(ENV_MK_ROOT)APP_VERSION"))
+APP_VERSION := $(strip $(shell cat "$(ENV_MK_ROOT)/APP_VERSION"))
 GO_VERSION_LDFLAGS := -X github.com/BitBoxSwiss/bitbox-wallet-app/backend/versioninfo.versionString=$(APP_VERSION)
 
 # Reproducibility
@@ -16,7 +15,7 @@ ifneq ($(filter-out envinit gomobileinit dockerinit,$(or $(MAKECMDGOALS),default
 # - genassets.sh/rcc: embedded resource timestamps.
 # - FPM .deb packaging: archive entry timestamps and generated metadata.
 # - rpmbuild .rpm packaging: build time and file timestamp clamping.
-export SOURCE_DATE_EPOCH := $(shell sh "$(ENV_MK_ROOT)scripts/source-date-epoch.sh")
+export SOURCE_DATE_EPOCH := $(shell sh "$(ENV_MK_ROOT)/scripts/source-date-epoch.sh")
 ifeq ($(SOURCE_DATE_EPOCH),)
 $(error Could not determine the source date epoch)
 endif

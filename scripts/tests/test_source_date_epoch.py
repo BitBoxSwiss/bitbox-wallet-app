@@ -47,6 +47,29 @@ class SourceDateEpochTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Could not determine the source date epoch", result.stderr)
 
+    # Relative includes at each build depth must resolve a checkout path containing spaces.
+    def test_checkout_with_spaces(self):
+        renamed = self.root.with_name("BitBox App")
+        self.root.rename(renamed)
+        self.root = renamed
+        (self.root / "APP_VERSION").write_text("1.2.3\n")
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/source-date-epoch.sh").write_text("printf '%s\\n' 1770000000\n")
+        for directory in (Path("."), Path("frontends/qt"), Path("frontends/qt/server")):
+            with self.subTest(directory=directory):
+                cwd = self.root / directory
+                cwd.mkdir(parents=True, exist_ok=True)
+                include = os.path.relpath(self.root / "env.mk.inc", cwd)
+                (cwd / "print-epoch.mk").write_text(
+                    f"include {include}\n"
+                    "print-epoch:\n"
+                    '\t@printf "%s %s\\n" "$(APP_VERSION)" "$$SOURCE_DATE_EPOCH"\n'
+                )
+                result = self.make("-f", "print-epoch.mk", "print-epoch", cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "1.2.3 1770000000\n")
+                self.assertEqual(result.stderr, "")
+
 
 if __name__ == "__main__":
     unittest.main()
