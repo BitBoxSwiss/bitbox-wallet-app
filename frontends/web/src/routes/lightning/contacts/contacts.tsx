@@ -3,7 +3,9 @@
 import { useTranslation } from 'react-i18next';
 import { useLocation, useParams } from 'wouter';
 import { Button } from '@/components/forms';
+import { ContactDark, ContactLight } from '@/components/icon';
 import { Header, Main } from '@/components/layout';
+import { LightningContact } from '@/components/lightning-contact/lightning-contact';
 import { Message } from '@/components/message/message';
 import { View, ViewButtons, ViewContent } from '@/components/view/view';
 import { SettingsItem } from '@/routes/settings/components/settingsItem/settingsItem';
@@ -25,7 +27,13 @@ export const Contacts = () => {
             response.data.contacts.length > 0 ? response.data.contacts.map(contact => (
               <SettingsItem
                 key={contact.id}
-                settingName={contact.name || contact.address}
+                settingName={(
+                  <span className={styles.contact}>
+                    <ContactDark aria-hidden alt="" className={`show-in-lightmode ${styles.contactIcon || ''}`} />
+                    <ContactLight aria-hidden alt="" className={`show-in-darkmode ${styles.contactIcon || ''}`} />
+                    <LightningContact name={contact.name} address={contact.address} truncate />
+                  </span>
+                )}
                 onClick={() => navigate(`/lightning/contacts/${contact.id}`)}
               />
             )) : <div className={styles.empty}>{t('lightning.contacts.empty')}</div>

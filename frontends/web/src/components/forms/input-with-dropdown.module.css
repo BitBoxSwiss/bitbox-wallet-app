@@ -39,7 +39,12 @@
     min-width: 0;
 }
 
-input.inputField {
+.inputFieldWrapper {
+    min-width: 0;
+    position: relative;
+}
+
+.inputField {
     background-color: var(--background-secondary);
     border-color: var(--background-quaternary);
     border-style: solid;
@@ -63,6 +68,56 @@ input.inputField {
     will-change: border-color;
 }
 
+.inputContent {
+    align-items: center;
+    display: flex;
+    height: auto;
+    min-height: var(--input-height);
+    padding-top: var(--space-quarter);
+    padding-bottom: var(--space-quarter);
+    pointer-events: none;
+    /* Preserve the display content's footprint while editing the native input. */
+    visibility: hidden;
+}
+
+.showContent .inputContent {
+    visibility: visible;
+}
+
+.withContent .inputFieldWrapper > input {
+    height: 100%;
+    position: absolute;
+}
+
+.showContent .inputFieldWrapper > input {
+    opacity: 0;
+}
+
+.inputActions {
+    bottom: 0;
+    height: var(--input-height);
+    left: 0;
+    position: absolute;
+    /* Absolutely positioned actions extend from this origin without covering the input. */
+    width: 0;
+}
+
+.withContent .inputActions {
+    bottom: auto;
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+.withContent .dropdownWrapper {
+    display: flex;
+}
+
+.withContent .dropdown,
+.withContent .dropdown :global(.react-select__control),
+.withContent .dropdownTrigger {
+    height: 100%;
+}
+
 input.inputField[readonly] {
     border-color: var(--background-quaternary) !important;
     color: var(--color-secondary);
@@ -80,7 +135,7 @@ input.inputField::placeholder {
     color: var(--color-secondary);
 }
 
-input.inputFieldWithoutIcon {
+.inputFieldWithoutIcon {
     padding-left: var(--space-half);
 }
 
