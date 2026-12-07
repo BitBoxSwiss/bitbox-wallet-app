@@ -30,7 +30,7 @@ const (
 var swapKitLiveTestChainIDs = map[coinpkg.Code]string{
 	coinpkg.CodeBTC: "bitcoin",
 	coinpkg.CodeETH: "1",
-	coinpkg.CodeLTC: "bitcoin",
+	coinpkg.CodeLTC: "litecoin",
 }
 
 type swapKitLiveTestCase struct {
