@@ -50,7 +50,7 @@ public class WebChromeClient extends android.webkit.WebChromeClient {
         pendingFilePathCallback = filePathCallback;
         String[] mimeTypes = fileChooserParams.getAcceptTypes();
         String fileType = "*/*";
-        if (mimeTypes.length == 1 && MimeTypeMap.getSingleton().hasMimeType(mimeTypes[0])) {
+        if (mimeTypes.length == 1 && (mimeTypes[0].equals("image/*") || MimeTypeMap.getSingleton().hasMimeType(mimeTypes[0]))) {
             fileType = mimeTypes[0];
         }
         fileChooserLauncher.launch(fileType);

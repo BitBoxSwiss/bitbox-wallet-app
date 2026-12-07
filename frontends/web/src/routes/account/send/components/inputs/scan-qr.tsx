@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { MouseEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, MouseEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import QrScanner from 'qr-scanner';
 import { useTranslation } from 'react-i18next';
 import { useBackButton } from '@/hooks/backbutton';
 import { useMountedRef } from '@/hooks/mount';
 import { useQRScanner } from '@/hooks/qrcodescanner';
-import { CloseXWhite, FlashWhite, FlashYellow } from '@/components/icon';
+import { CloseXWhite, FlashWhite, FlashYellow, GalleryWhite } from '@/components/icon';
+import { Message } from '@/components/message/message';
 import { SpinnerRingAnimated } from '@/components/spinner/SpinnerAnimation';
 import { triggerHapticFeedback, triggerLongHapticFeedback } from '@/api/mobile';
 import { runningInAndroid } from '@/utils/env';
@@ -41,6 +43,7 @@ export const ScanQR = ({
   const FULLSCREEN_SCAN_REGION_CENTER_Y = isAndroid ? 0.5 : 0.35;
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
   const scanRegionCenterY = (
     fullscreen
       ? FULLSCREEN_SCAN_REGION_CENTER_Y
@@ -49,6 +52,7 @@ export const ScanQR = ({
   const [open, setOpen] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [galleryError, setGalleryError] = useState(false);
   const closingRef = useRef(false);
   const busyRef = useRef(false);
   const processedRef = useRef<string | null>(null);
@@ -88,6 +92,7 @@ export const ScanQR = ({
     }
     processedRef.current = text;
     busyRef.current = true;
+    setGalleryError(false);
     setProcessing(true);
     // Async consumers must ignore results once this scanner closes or unmounts.
     const isActive = () => mounted.current && !closingRef.current;
@@ -124,6 +129,34 @@ export const ScanQR = ({
   const handleToggleFlash = () => {
     triggerHapticFeedback();
     toggleFlash();
+  };
+
+  const handleGallerySelection = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    // Allow selecting the same image again after a failed or rejected scan.
+    event.currentTarget.value = '';
+    if (!file || busyRef.current || closingRef.current) {
+      return;
+    }
+    busyRef.current = true;
+    setProcessing(true);
+    setGalleryError(false);
+    try {
+      const result = await QrScanner.scanImage(file, { returnDetailedScanResult: true });
+      if (!mounted.current || closingRef.current) {
+        return;
+      }
+      busyRef.current = false;
+      setProcessing(false);
+      processedRef.current = null;
+      await handleValue(result.data);
+    } catch {
+      if (mounted.current && !closingRef.current) {
+        busyRef.current = false;
+        setProcessing(false);
+        setGalleryError(true);
+      }
+    }
   };
 
   const handleBackdropClick = (e: MouseEvent<HTMLDivElement>) => {
@@ -180,13 +213,32 @@ export const ScanQR = ({
         <button
           type="button"
           className={style.closeButton}
+          aria-label={t('generic.close')}
           onClick={() => requestClose()}
         >
-          <CloseXWhite />
+          <CloseXWhite alt="" />
         </button>
 
-        {hasFlash && (
-          <div className={style.controls}>
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          hidden
+          aria-label={t('send.scanQRChooseFromGallery')}
+          onChange={handleGallerySelection}
+        />
+        <div className={style.controls}>
+          <button
+            type="button"
+            aria-label={t('send.scanQRChooseFromGallery')}
+            disabled={processing}
+            onClick={() => {
+              triggerHapticFeedback();
+              galleryInputRef.current?.click();
+            }}>
+            <GalleryWhite alt="" />
+          </button>
+          {hasFlash && (
             <button
               type="button"
               onClick={handleToggleFlash}
@@ -194,6 +246,12 @@ export const ScanQR = ({
               aria-pressed={isFlashOn}>
               {isFlashOn ? <FlashYellow /> : <FlashWhite />}
             </button>
+          )}
+        </div>
+
+        {galleryError && (
+          <div className={style.galleryError} role="alert">
+            <Message type="warning">{t('send.scanQRImageError')}</Message>
           </div>
         )}
 
