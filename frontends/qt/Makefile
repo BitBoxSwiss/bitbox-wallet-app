@@ -48,10 +48,16 @@ linux: linux-bin
 	mkdir build/tmp-deb/opt/
 	cp -aR build/linux-tmp build/tmp-deb/opt/bitbox
 	cd build/linux && fpm --after-install ../../resources/deb-afterinstall.sh -s dir -t deb -n bitbox -v $(APP_VERSION) -C ../tmp-deb/
-	cd build/linux && fpm --after-install ../../resources/deb-afterinstall.sh -s dir -t rpm -n bitbox -v $(APP_VERSION) -C ../tmp-deb/
+	sh ./prepare-rpm.sh build/tmp-deb
+	# Suppress FPM's build-day changelog for reproducibility.
+	cd build/linux && fpm --after-install ../../resources/deb-afterinstall.sh -s dir -t rpm -n bitbox -v $(APP_VERSION) -C ../tmp-deb/ \
+		--rpm-changelog /dev/null \
+		--rpm-rpmbuild-define 'use_source_date_epoch_as_buildtime 1' \
+		--rpm-rpmbuild-define 'clamp_mtime_to_source_date_epoch 1'
 	# create AppImage
+	# appimagetool supplies -mkfs-time, which conflicts with SOURCE_DATE_EPOCH in mksquashfs.
 	cd build/linux-tmp && \
-		./squashfs-root/AppRun BitBox \
+		env -u SOURCE_DATE_EPOCH ./squashfs-root/AppRun BitBox \
 			-appimage \
 			-unsupported-allow-new-glibc \
 			-exclude-libs=$(EXCLUDE_LIBS)
