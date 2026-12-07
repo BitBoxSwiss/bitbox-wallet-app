@@ -2382,6 +2382,8 @@
     "noFeeTargets": "Fee rate estimations are currently unavailable. Please try again later or enter a custom fee.",
     "priority": "Priority",
     "scanQR": "Scan QR code",
+    "scanQRChooseFromGallery": "Choose from gallery",
+    "scanQRImageError": "Could not read a QR code from this image. Choose another image or scan with your camera.",
     "scanQRInstruction": "Point your camera at an address QR code",
     "scanQRNoCameraMessage": "Camera not found. Please ensure that your device supports a camera and permissions are correctly set.",
     "scanQRToggleFlash": "Toggle flashlight",
