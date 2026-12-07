@@ -57,7 +57,6 @@ func NewAccountAddress(
 		"change":               derivation.Change,
 		"addressIndex":         derivation.AddressIndex,
 	})
-	log.Debug("Creating new account address")
 
 	var address addresspkg.Address
 	var redeemScript []byte
