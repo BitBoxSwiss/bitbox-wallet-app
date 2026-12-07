@@ -3,7 +3,7 @@
 ## Unreleased
 - Show a clear error and allow retrying when Bitsurance is unavailable
 - Lightning: validate Lightning addresses before saving
-- Android: add a Home Screen widget for receiving payments with a Lightning address
+- Android & iOS: add a Home Screen widget for receiving payments with a Lightning address
 - Swap: show actionable provider errors and minimum swap amounts when no route is available
 
 ## v4.53.1
