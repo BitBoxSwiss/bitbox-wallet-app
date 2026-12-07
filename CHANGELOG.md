@@ -5,6 +5,7 @@
 - Lightning: validate Lightning addresses before saving
 - Android: add a Home Screen widget for receiving payments with a Lightning address
 - Swap: show actionable provider errors and minimum swap amounts when no route is available
+- Disable Tether USDT for BTC Direct
 
 ## v4.53.1
 - Extend Windows code signing to the BitBoxApp executable, previously unsigned DLLs, and the uninstaller
