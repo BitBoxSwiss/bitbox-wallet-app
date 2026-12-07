@@ -14,7 +14,7 @@ ifneq ($(filter-out envinit gomobileinit dockerinit,$(or $(MAKECMDGOALS),default
 # Use the commit timestamp for build-time metadata in these known consumers:
 # - genassets.sh/rcc: embedded resource timestamps.
 # - FPM .deb packaging: archive entry timestamps and generated metadata.
-# - rpmbuild .rpm packaging: build time and file timestamp clamping.
+# - .rpm packaging: build time and file timestamps.
 export SOURCE_DATE_EPOCH := $(shell sh "$(ENV_MK_ROOT)/scripts/source-date-epoch.sh")
 ifeq ($(SOURCE_DATE_EPOCH),)
 $(error Could not determine the source date epoch)

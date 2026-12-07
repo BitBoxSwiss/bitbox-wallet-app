@@ -48,7 +48,10 @@ linux: linux-bin
 	mkdir build/tmp-deb/opt/
 	cp -aR build/linux-tmp build/tmp-deb/opt/bitbox
 	cd build/linux && fpm --after-install ../../resources/deb-afterinstall.sh -s dir -t deb -n bitbox -v $(APP_VERSION) -C ../tmp-deb/
+	sh ./prepare-rpm.sh build/tmp-deb
+	# Suppress FPM's build-day changelog for reproducibility.
 	cd build/linux && fpm --after-install ../../resources/deb-afterinstall.sh -s dir -t rpm -n bitbox -v $(APP_VERSION) -C ../tmp-deb/ \
+		--rpm-changelog /dev/null \
 		--rpm-rpmbuild-define 'use_source_date_epoch_as_buildtime 1' \
 		--rpm-rpmbuild-define 'clamp_mtime_to_source_date_epoch 1'
 	# create AppImage
