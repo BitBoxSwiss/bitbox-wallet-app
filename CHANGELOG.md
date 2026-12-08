@@ -7,6 +7,7 @@
 - Swap: show actionable provider errors and minimum swap amounts when no route is available
 - Disable Tether USDT for BTC Direct
 - Lightning: show contact names alongside addresses in contacts and payment screens
+- Chart: show closing balances in charts and only one updating point for the current day or hour
 
 ## v4.53.1
 - Extend Windows code signing to the BitBoxApp executable, previously unsigned DLLs, and the uninstaller
