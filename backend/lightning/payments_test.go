@@ -1046,8 +1046,6 @@ func TestParseBip21RequiredPaymentMethods(t *testing.T) {
 		name                     string
 		uri                      string
 		paymentMethods           []breez_sdk_spark.InputType
-		requiredPaymentInput     string
-		requiredPaymentMethod    breez_sdk_spark.InputType
 		expectedPaymentInputType string
 		expectError              bool
 	}{
@@ -1058,8 +1056,6 @@ func TestParseBip21RequiredPaymentMethods(t *testing.T) {
 				bitcoinAddress,
 				bolt11Invoice,
 			},
-			requiredPaymentInput:     "lnbc1invoice",
-			requiredPaymentMethod:    bolt11Invoice,
 			expectedPaymentInputType: paymentInputTypeBolt11,
 		},
 		{
@@ -1076,11 +1072,16 @@ func TestParseBip21RequiredPaymentMethods(t *testing.T) {
 			uri:  "bitcoin:" + testP2WPKHAddress + "?req-lightning=lno1offer",
 			paymentMethods: []breez_sdk_spark.InputType{
 				bitcoinAddress,
+				bolt11Invoice, // An optional invoice does not satisfy the required parameter.
 				bolt12Offer,
 			},
-			requiredPaymentInput:  "lno1offer",
-			requiredPaymentMethod: bolt12Offer,
-			expectError:           true,
+			expectError: true,
+		},
+		{
+			name:           "recipient in required invoice parameter",
+			uri:            "bitcoin:" + testP2WPKHAddress + "?req-lightning=alice@example.com",
+			paymentMethods: []breez_sdk_spark.InputType{bitcoinAddress},
+			expectError:    true,
 		},
 		{
 			name: "optional unsupported method with on-chain fallback",
@@ -1099,9 +1100,6 @@ func TestParseBip21RequiredPaymentMethods(t *testing.T) {
 
 			sdk := &testPaymentSDK{}
 			sdk.parseInput = func(input string) (breez_sdk_spark.InputType, error) {
-				if input == testCase.requiredPaymentInput {
-					return testCase.requiredPaymentMethod, nil
-				}
 				require.Equal(t, testCase.uri, input)
 				return breez_sdk_spark.InputTypeBip21{
 					Field0: breez_sdk_spark.Bip21Details{
@@ -1123,6 +1121,19 @@ func TestParseBip21RequiredPaymentMethods(t *testing.T) {
 			require.Equal(t, testCase.expectedPaymentInputType, input.Type)
 		})
 	}
+}
+
+// Amountless invoice from the BOLT11 specification.
+const testBolt11Invoice = "lnbc1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdpl2pkx2ctnv5sxxmmwwd5kgetjypeh2ursdae8g6twvus8g6rfwvs8qun0dfjkxaq9qrsgq357wnc5r2ueh7ck6q93dj32dlqnls087fxdwk8qakdyafkq3yap9us6v52vjjsrvywa6rt52cm9r9zqt8r2t7mlcwspyetp5h2tztugp9lfyql"
+
+// A caller's type label must not let a recipient address reach the SDK's invoice preparer.
+func TestInvoiceOnlyRequests(t *testing.T) {
+	l := newActivePaymentTestLightning(t, &testPaymentSDK{})
+	const address = "alice@example.com"
+	_, err := l.PreparePayment(preparePaymentRequest{Type: paymentInputTypeBolt11, PaymentInput: address})
+	require.ErrorIs(t, err, errLightningInvalidPaymentInput)
+	err = l.SendPayment(sendPaymentRequest{Type: paymentInputTypeBolt11, PaymentInput: address, IdempotencyKey: "invoice-only"})
+	require.ErrorIs(t, err, errLightningInvalidPaymentInput)
 }
 
 func TestPrepareBolt11PaymentRequest(t *testing.T) {
@@ -1540,7 +1551,7 @@ func TestPrepareBolt11PaymentIdempotencyKey(t *testing.T) {
 		},
 	}
 	lightning := newActivePaymentTestLightning(t, sdk)
-	request := preparePaymentRequest{Type: paymentInputTypeBolt11, PaymentInput: "lnbc1invoice"}
+	request := preparePaymentRequest{Type: paymentInputTypeBolt11, PaymentInput: testBolt11Invoice}
 	firstFee, err := lightning.PreparePayment(request)
 	require.NoError(t, err)
 	key, err := uuid.Parse(firstFee.IdempotencyKey)
@@ -1583,7 +1594,7 @@ func TestSendBolt11PaymentReusesIdempotencyKey(t *testing.T) {
 			var sentKeys []string
 			sdk := &testPaymentSDK{balanceSats: 1_000}
 			sdk.prepareSend = func(request breez_sdk_spark.PrepareSendPaymentRequest) (breez_sdk_spark.PrepareSendPaymentResponse, error) {
-				require.Equal(t, prepareBolt11PaymentRequest("lnbc1invoice", testCase.amountSat, testCase.sendAll), request)
+				require.Equal(t, prepareBolt11PaymentRequest(testBolt11Invoice, testCase.amountSat, testCase.sendAll), request)
 				return breez_sdk_spark.PrepareSendPaymentResponse{
 					Amount: big.NewInt(100), FeePolicy: *request.FeePolicy,
 					PaymentMethod: breez_sdk_spark.SendPaymentMethodBolt11Invoice{LightningFeeSats: feeSat},
@@ -1604,7 +1615,7 @@ func TestSendBolt11PaymentReusesIdempotencyKey(t *testing.T) {
 			}
 			lightning := newActivePaymentTestLightning(t, sdk)
 			prepareRequest := preparePaymentRequest{
-				Type: paymentInputTypeBolt11, PaymentInput: "lnbc1invoice",
+				Type: paymentInputTypeBolt11, PaymentInput: testBolt11Invoice,
 				AmountSat: testCase.amountSat, SendAll: testCase.sendAll,
 			}
 			quote, err := lightning.PreparePayment(prepareRequest)
@@ -1689,7 +1700,7 @@ func TestSendBolt11PaymentStatus(t *testing.T) {
 				}
 				lightning := newActivePaymentTestLightning(t, sdk)
 				err := lightning.SendPayment(sendPaymentRequest{
-					Type: paymentInputTypeBolt11, PaymentInput: "lnbc1invoice",
+					Type: paymentInputTypeBolt11, PaymentInput: testBolt11Invoice,
 					ApprovedFeeSat: 1, IdempotencyKey: key,
 				})
 				if status == breez_sdk_spark.PaymentStatusFailed {
@@ -3463,6 +3474,9 @@ func TestSendAllPayment(t *testing.T) {
 			}
 			lightning := newActivePaymentTestLightning(t, sdk)
 			prepareRequest := preparePaymentRequest{Type: paymentType, PaymentInput: testP2WPKHAddress, SendAll: true}
+			if paymentType == paymentInputTypeBolt11 {
+				prepareRequest.PaymentInput = testBolt11Invoice
+			}
 			quote, err := lightning.PreparePayment(prepareRequest)
 			require.NoError(t, err)
 			require.Equal(t, balanceSat-feeSat, quote.AmountSat)
@@ -3473,7 +3487,7 @@ func TestSendAllPayment(t *testing.T) {
 			// A larger balance must not increase the reviewed debit. Higher fees need fresh approval.
 			sdk.balanceSats = 2_000
 			request := sendPaymentRequest{
-				Type: paymentType, PaymentInput: testP2WPKHAddress, SendAll: true,
+				Type: paymentType, PaymentInput: prepareRequest.PaymentInput, SendAll: true,
 				AmountSat: &quote.TotalDebitSat, ApprovedFeeSat: quote.FeeSat, IdempotencyKey: quote.IdempotencyKey,
 			}
 			feeSat++
@@ -3520,7 +3534,11 @@ func TestSendAllPaymentRejectsFeesConsumingBudget(t *testing.T) {
 					},
 				}
 				lightning := newActivePaymentTestLightning(t, sdk)
-				quote, err := lightning.PreparePayment(preparePaymentRequest{Type: paymentType, SendAll: true})
+				input := testBolt11Invoice
+				if paymentType == paymentInputTypeLNURLPay {
+					input = "alice@example.com"
+				}
+				quote, err := lightning.PreparePayment(preparePaymentRequest{Type: paymentType, PaymentInput: input, SendAll: true})
 				require.ErrorIs(t, err, errLightningInvalidAmount)
 				require.Nil(t, quote)
 			})

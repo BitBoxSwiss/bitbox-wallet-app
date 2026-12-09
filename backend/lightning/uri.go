@@ -56,3 +56,11 @@ func (lightning *Lightning) notifyURI(request uriRequest) {
 		Object:  request,
 	})
 }
+
+func unwrapLightningURI(input string) string {
+	input = strings.TrimSpace(input)
+	if scheme, value, ok := strings.Cut(input, ":"); ok && strings.EqualFold(scheme, "lightning") {
+		return strings.TrimSpace(strings.TrimPrefix(value, "//"))
+	}
+	return input
+}

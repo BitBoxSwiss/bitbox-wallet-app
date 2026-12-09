@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/breez/breez-sdk-spark-go/breez_sdk_spark"
+	"github.com/btcsuite/btcd/address/v2/bech32"
 	"github.com/btcsuite/btcd/mempool"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/google/uuid"
@@ -232,7 +234,7 @@ func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, e
 	case breez_sdk_spark.InputTypeBip21:
 		// The SDK accepts required parameters for payment methods that BitBoxApp cannot execute.
 		// Validate against the app's capabilities before selecting a supported fallback method.
-		if err := lightning.validateBIP21RequiredParameters(inputType.Field0); err != nil {
+		if err := validateBIP21RequiredParameters(inputType.Field0); err != nil {
 			return nil, err
 		}
 		for _, paymentMethod := range inputType.Field0.PaymentMethods {
@@ -293,10 +295,11 @@ func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, e
 	return nil, errp.New("Invoice format not supported")
 }
 
-func (lightning *Lightning) validateBIP21RequiredParameters(details breez_sdk_spark.Bip21Details) error {
+func validateBIP21RequiredParameters(details breez_sdk_spark.Bip21Details) error {
 	// Use the resolved URI because the original input can be a BIP353 address rather than a BIP21 URI.
 	_, query, _ := strings.Cut(details.Uri, "?")
 
+parameters:
 	for _, parameter := range strings.Split(query, "&") {
 		rawKey, value, _ := strings.Cut(parameter, "=")
 		key := strings.ToLower(rawKey)
@@ -305,13 +308,13 @@ func (lightning *Lightning) validateBIP21RequiredParameters(details breez_sdk_sp
 		}
 
 		if key == "req-lightning" {
-			// Bip21Details contains the parsed payment methods, but does not retain which method came
-			// from this required parameter. Parse its value again to distinguish supported BOLT11
-			// invoices from unsupported methods such as BOLT12.
-			paymentMethod, err := lightning.sdkService.Parse(value)
-			_, supported := paymentMethod.(breez_sdk_spark.InputTypeBolt11Invoice)
-			if err == nil && supported {
-				continue
+			// Match the required value to an already parsed invoice, not an optional fallback
+			// or an unsupported method such as BOLT12. No further resolution is needed.
+			for _, method := range details.PaymentMethods {
+				invoice, ok := method.(breez_sdk_spark.InputTypeBolt11Invoice)
+				if ok && strings.EqualFold(invoice.Field0.Invoice.Bolt11, unwrapLightningURI(value)) {
+					continue parameters
+				}
 			}
 		}
 
@@ -571,6 +574,25 @@ func prepareBolt11PaymentRequest(paymentInvoice string, amount *uint64, sendAll 
 	return request
 }
 
+var bolt11HRP = regexp.MustCompile(`^ln(bc|bcrt|tb|tbs|sb)([0-9]+[munp]?)?$`)
+
+const maxPaymentInputBytes = 32 * 1024 // Same input limit as the Breez parser.
+
+// Only hand invoice-shaped inputs to the general-purpose SDK parser. It verifies the fields and
+// signature, but cannot select a network lookup after this local encoding check.
+func (lightning *Lightning) prepareSDKInvoice(input string, amount *uint64, sendAll bool) (breez_sdk_spark.PrepareSendPaymentResponse, error) {
+	invoice := unwrapLightningURI(input)
+	if len(invoice) > maxPaymentInputBytes {
+		return breez_sdk_spark.PrepareSendPaymentResponse{}, errLightningInvalidPaymentInput
+	}
+	hrp, words, version, err := bech32.DecodeNoLimitWithVersion(invoice)
+	// Seven 5-bit words for the timestamp and 104 for the recoverable signature.
+	if err != nil || version != bech32.Version0 || !bolt11HRP.MatchString(hrp) || len(words) < 7+104 {
+		return breez_sdk_spark.PrepareSendPaymentResponse{}, errLightningInvalidPaymentInput
+	}
+	return lightning.sdkService.PrepareSendPayment(prepareBolt11PaymentRequest(invoice, amount, sendAll))
+}
+
 func prepareLNURLPayRequest(
 	payRequest breez_sdk_spark.LnurlPayRequestDetails,
 	amount uint64,
@@ -760,7 +782,7 @@ func (lightning *Lightning) prepareBolt11Payment(
 	if err := lightning.CheckActive(); err != nil {
 		return nil, err
 	}
-	prepareResponse, err := lightning.sdkService.PrepareSendPayment(prepareBolt11PaymentRequest(paymentInvoice, amountSat, sendAll))
+	prepareResponse, err := lightning.prepareSDKInvoice(paymentInvoice, amountSat, sendAll)
 	if err != nil {
 		lightning.log.WithError(err).Error("Prepare lightning payment failed")
 		return nil, lightningPaymentError(err)
@@ -950,7 +972,7 @@ func (lightning *Lightning) sendBolt11Payment(request sendPaymentRequest) error 
 	}
 	lightning.log.Info("Sending Lightning payment")
 
-	prepareResponse, err := lightning.sdkService.PrepareSendPayment(prepareBolt11PaymentRequest(request.PaymentInput, request.AmountSat, request.SendAll))
+	prepareResponse, err := lightning.prepareSDKInvoice(request.PaymentInput, request.AmountSat, request.SendAll)
 	if err != nil {
 		lightning.log.WithError(err).Error("Prepare send lightning payment failed")
 		return lightningPaymentError(err)
