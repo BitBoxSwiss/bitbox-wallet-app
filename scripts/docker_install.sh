@@ -17,7 +17,7 @@ apt-get install -y --no-install-recommends \
     sudo \
     less \
     net-tools \
-    nodejs=26.13.1-1nodesource1 \
+    nodejs=26.15.0-1nodesource1 \
     g++ \
     dnsutils \
     gcc-mingw-w64-x86-64
@@ -66,8 +66,6 @@ pip install -U pip && pip install aqtinstall
 # qtwebchannel is for the JS/backend bridge.
 # qtwebengine is for rendering the frontend.
 aqt install-qt linux desktop 6.8.2 -m qtpositioning qtserialport qtwebchannel qtwebengine --outputdir /opt/qt6
-
-npm install -g npm@11
 
 curl https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz | tar -xz -C /usr/local
 
