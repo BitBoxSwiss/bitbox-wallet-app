@@ -22,7 +22,7 @@ vi.mock('@/api/lightning', async (importOriginal) => ({
 const paymentDetails = {
   type: lightningApi.TPaymentInputType.LNURL_PAY,
   details: {
-    input: 'alice@example.com',
+    reviewID: 'alice-review',
     domain: 'example.com',
     minAmountSat: 1,
     maxAmountSat: 1_000,
@@ -40,7 +40,7 @@ const preparedPayment = (idempotencyKey: string) => ({
 
 const sendRequest = {
   type: lightningApi.TPaymentInputType.LNURL_PAY,
-  paymentInput: 'alice@example.com',
+  paymentInput: paymentDetails.details.reviewID,
   amountSat: 100,
   approvedFeeSat: 2,
   idempotencyKey,
@@ -246,7 +246,7 @@ describe('usePaymentReview send all', () => {
     act(() => result.current.setSendAll(false));
     await waitFor(() => expect(result.current.canSend).toBe(true));
     expect(lightningApi.postPreparePayment).toHaveBeenLastCalledWith({
-      type: lightningApi.TPaymentInputType.LNURL_PAY, paymentInput: 'alice@example.com',
+      type: lightningApi.TPaymentInputType.LNURL_PAY, paymentInput: paymentDetails.details.reviewID,
       amountSat: 100, idempotencyKey: undefined,
     });
   });

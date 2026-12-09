@@ -127,7 +127,7 @@ export const usePaymentReview = ({
       }
       preparePaymentRequest = {
         type: TPaymentInputType.LNURL_PAY,
-        paymentInput: paymentDetails.details.input,
+        paymentInput: paymentDetails.details.reviewID,
         amountSat,
         idempotencyKey: existingIdempotencyKey,
       };
@@ -242,7 +242,7 @@ export const usePaymentReview = ({
           }
           return {
             type: TPaymentInputType.LNURL_PAY,
-            paymentInput: paymentDetails.details.input,
+            paymentInput: paymentDetails.details.reviewID,
             amountSat,
             approvedFeeSat: fees.feeSat,
             idempotencyKey: fees.idempotencyKey,

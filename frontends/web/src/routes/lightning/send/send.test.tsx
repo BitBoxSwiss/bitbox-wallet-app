@@ -267,7 +267,7 @@ describe('Lightning Send', () => {
     vi.mocked(lightningApi.getParsePaymentInput).mockResolvedValue({
       type: TPaymentInputType.LNURL_PAY,
       lnurlPay: {
-        input: 'alice@example.com',
+        reviewID: 'alice-review',
         domain: 'example.com',
         minAmountSat: 1,
         maxAmountSat: 1_000,

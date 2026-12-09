@@ -121,7 +121,7 @@ func TestServeShutdownServe(t *testing.T) {
 	)
 	require.JSONEq(t, `{"revision":1,"input":"lnbc1startup"}`, getURI())
 	bridgecommon.HandleURI("lightning:donate@bitcoin.org.hk")
-	require.JSONEq(t, `{"revision":2,"input":"donate@bitcoin.org.hk"}`, getURI())
+	require.JSONEq(t, `{"revision":2,"input":"donate@bitcoin.org.hk","lookupHost":"bitcoin.org.hk"}`, getURI())
 	bridgecommon.Shutdown()
 
 	done := make(chan struct{})
