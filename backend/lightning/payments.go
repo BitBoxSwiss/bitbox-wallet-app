@@ -199,15 +199,20 @@ func lnurlPayDescription(metadataStr string) *string {
 	return nil
 }
 
-func (lightning *Lightning) lnurlPaymentInput(session uint64, request breez_sdk_spark.LnurlPayRequestDetails) (*paymentInput, error) {
+func (lightning *Lightning) lnurlPaymentInput(session uint64, target paymentTarget, request breez_sdk_spark.LnurlPayRequestDetails) (*paymentInput, error) {
+	address, err := target.verifiedAddress(request.Url)
+	if err != nil {
+		return nil, err
+	}
+	request.Address = address
 	id, err := lightning.lnurlReviews.remember(session, request)
 	if err != nil {
 		return nil, err
 	}
 	return &paymentInput{Type: paymentInputTypeLNURLPay, LNURLPay: &lightningLNURLPay{
 		ReviewID:     id,
-		Address:      request.Address,
-		Domain:       request.Domain,
+		Address:      address,
+		Domain:       target.host,
 		Description:  lnurlPayDescription(request.MetadataStr),
 		MinAmountSat: msatToSat(request.MinSendable, roundToCeil),
 		MaxAmountSat: msatToSat(request.MaxSendable, roundToFloor),
@@ -220,7 +225,12 @@ func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, e
 	if err := lightning.CheckActive(); err != nil {
 		return nil, err
 	}
-	input, err := lightning.sdkService.Parse(inputStr)
+	// Validate addresses before the SDK can resolve them over the network.
+	target, err := paymentTargetFor(inputStr)
+	if err != nil {
+		return nil, err
+	}
+	input, err := lightning.sdkService.Parse(target.input)
 	if err != nil {
 		lightning.log.WithError(err).Error("Parse lightning payment input failed")
 		return nil, errLightningInvalidPaymentInput
@@ -268,11 +278,9 @@ func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, e
 	case breez_sdk_spark.InputTypeBolt11Invoice:
 		return lightning.bolt11PaymentInput(inputType, nil), nil
 	case breez_sdk_spark.InputTypeLnurlPay:
-		return lightning.lnurlPaymentInput(session, inputType.Field0)
+		return lightning.lnurlPaymentInput(session, target, inputType.Field0)
 	case breez_sdk_spark.InputTypeLightningAddress:
-		request := inputType.Field0.PayRequest
-		request.Address = &inputType.Field0.Address
-		return lightning.lnurlPaymentInput(session, request)
+		return lightning.lnurlPaymentInput(session, target, inputType.Field0.PayRequest)
 
 	case breez_sdk_spark.InputTypeLnurlWithdraw:
 		lightning.log.Debug("Input is unsupported LNURL-Withdraw request")

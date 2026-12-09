@@ -839,7 +839,7 @@ func TestLnurlPayDescription(t *testing.T) {
 	require.Nil(t, lnurlPayDescription(`not-json`))
 }
 
-// Review returns the account and amounts together with a reference to the resolved request.
+// Review shows the resolved account and amounts, independent of the address text returned by the SDK.
 func TestReviewLightningAddress(t *testing.T) {
 	t.Parallel()
 
@@ -853,10 +853,10 @@ func TestReviewLightningAddress(t *testing.T) {
 	l := newActivePaymentTestLightning(t, &testPaymentSDK{parseInput: func(s string) (breez_sdk_spark.InputType, error) {
 		require.Equal(t, "alice@example.com", s)
 		return breez_sdk_spark.InputTypeLightningAddress{Field0: breez_sdk_spark.LightningAddressDetails{
-			Address: s, PayRequest: details,
+			Address: "unverified text", PayRequest: details,
 		}}, nil
 	}})
-	input, err := l.ParsePaymentInput("alice@example.com")
+	input, err := l.ParsePaymentInput("₿Alice@example.com")
 	require.NoError(t, err)
 	lnurlPay := input.LNURLPay
 	require.Equal(t, "alice@example.com", *lnurlPay.Address)
@@ -864,6 +864,26 @@ func TestReviewLightningAddress(t *testing.T) {
 	require.Equal(t, "Tip jar", *lnurlPay.Description)
 	require.Equal(t, uint64(2), lnurlPay.MinAmountSat)
 	require.Equal(t, uint64(9), lnurlPay.MaxAmountSat)
+}
+
+// Contacts saved by an older version remain deletable, but neither review nor URI wrappers can resolve them.
+func TestStoredMalformedRecipientCannotBePaid(t *testing.T) {
+	lightning := newActivePaymentTestLightning(t, &testPaymentSDK{
+		parseInput: func(input string) (breez_sdk_spark.InputType, error) {
+			t.Fatalf("malformed stored recipient reached SDK parser: %q", input)
+			return nil, nil
+		},
+	})
+	contact := Contact{ID: "existing-contact", Name: "Alice", Address: "alice@example.com/other"}
+	require.NoError(t, lightning.contacts.file.WriteJSON([]Contact{contact}))
+	list, err := lightning.contacts.List("")
+	require.NoError(t, err)
+	require.Equal(t, []Contact{contact}, list.Contacts)
+	for _, prefix := range []string{"", "₿", "lightning:", "LIGHTNING://"} {
+		_, err := lightning.ParsePaymentInput(prefix + list.Contacts[0].Address)
+		require.ErrorIs(t, err, errLightningInvalidPaymentInput)
+	}
+	require.NoError(t, lightning.contacts.Delete(contact.ID))
 }
 
 func TestParseBitcoinPaymentInput(t *testing.T) {
@@ -1561,9 +1581,7 @@ func testLNURLPaymentSDK(
 		balanceSats: 1_000,
 		parseInput: func(input string) (breez_sdk_spark.InputType, error) {
 			require.Equal(t, "alice@example.com", input)
-			return breez_sdk_spark.InputTypeLightningAddress{Field0: breez_sdk_spark.LightningAddressDetails{
-				Address: input, PayRequest: details,
-			}}, nil
+			return breez_sdk_spark.InputTypeLnurlPay{Field0: details}, nil
 		},
 		prepareLNURLPay: func(request breez_sdk_spark.PrepareLnurlPayRequest) (breez_sdk_spark.PrepareLnurlPayResponse, error) {
 			reviewed := details

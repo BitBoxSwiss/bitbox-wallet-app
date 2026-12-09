@@ -8,7 +8,7 @@ import { LNURLPayRecipientDetails } from './payment-input-details';
 
 vi.mock('@/i18n/i18n');
 
-// Resolving a contact name must leave the payment address visible during loading and after failure.
+// Resolving a contact name must leave the reviewed account and its provider visible.
 it('keeps the address visible while contacts load and when the lookup fails', async () => {
   let rejectLookup: (reason: Error) => void = () => {};
   vi.spyOn(lightningApi, 'getLightningContacts').mockReturnValue(new Promise((_resolve, reject) => {
@@ -24,6 +24,7 @@ it('keeps the address visible while contacts load and when the lookup fails', as
   }} />);
 
   expect(screen.getByText(address)).toBeInTheDocument();
+  expect(screen.getByText('bitbox.cash')).toBeInTheDocument();
 
   await act(async () => rejectLookup(new Error('Contacts unavailable')));
 
