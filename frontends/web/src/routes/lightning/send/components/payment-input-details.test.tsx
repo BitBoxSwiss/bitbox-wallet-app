@@ -16,7 +16,7 @@ it('keeps the address visible while contacts load and when the lookup fails', as
   }));
   const address = 'tomas@bitbox.cash';
   render(<LNURLPayRecipientDetails lnurlPay={{
-    input: address,
+    reviewID: 'review',
     address,
     domain: 'bitbox.cash',
     minAmountSat: 1,

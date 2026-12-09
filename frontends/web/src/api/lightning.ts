@@ -67,7 +67,7 @@ export type TLightningBolt11Invoice = {
 };
 
 export type TLightningLNURLPay = {
-  input: string;
+  reviewID: string;
   address?: string;
   domain: string;
   description?: string;

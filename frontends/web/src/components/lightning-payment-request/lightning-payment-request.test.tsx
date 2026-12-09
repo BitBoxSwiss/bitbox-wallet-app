@@ -332,7 +332,7 @@ describe('Lightning payment request overlay', () => {
   // even with a newer URI waiting.
   it.each<lightningApi.TPaymentInput>([
     { type: TPaymentInputType.BOLT11, invoice: { invoice: 'lnbc1invoice', amountSat: 100 } },
-    { type: TPaymentInputType.LNURL_PAY, lnurlPay: { input: 'alice@example.com', domain: 'example.com', minAmountSat: 1, maxAmountSat: 1000 } },
+    { type: TPaymentInputType.LNURL_PAY, lnurlPay: { reviewID: 'alice-review', domain: 'example.com', minAmountSat: 1, maxAmountSat: 1000 } },
     { type: TPaymentInputType.BITCOIN_ADDRESS, bitcoinAddress: { address: 'bc1qrecipient', amountSat: 100 } },
   ])('preserves $type retries while another request is pending', async paymentInput => {
     vi.mocked(lightningApi.getParsePaymentInput).mockResolvedValueOnce(paymentInput);

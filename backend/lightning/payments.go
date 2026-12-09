@@ -54,7 +54,7 @@ type lightningBolt11Invoice struct {
 }
 
 type lightningLNURLPay struct {
-	Input        string  `json:"input"`
+	ReviewID     string  `json:"reviewID"`
 	Address      *string `json:"address,omitempty"`
 	Domain       string  `json:"domain"`
 	Description  *string `json:"description,omitempty"`
@@ -199,19 +199,24 @@ func lnurlPayDescription(metadataStr string) *string {
 	return nil
 }
 
-func toLightningLNURLPay(inputStr string, payRequest breez_sdk_spark.LnurlPayRequestDetails) lightningLNURLPay {
-	return lightningLNURLPay{
-		Input:        inputStr,
-		Address:      payRequest.Address,
-		Domain:       payRequest.Domain,
-		Description:  lnurlPayDescription(payRequest.MetadataStr),
-		MinAmountSat: msatToSat(payRequest.MinSendable, roundToCeil),
-		MaxAmountSat: msatToSat(payRequest.MaxSendable, roundToFloor),
+func (lightning *Lightning) lnurlPaymentInput(session uint64, request breez_sdk_spark.LnurlPayRequestDetails) (*paymentInput, error) {
+	id, err := lightning.lnurlReviews.remember(session, request)
+	if err != nil {
+		return nil, err
 	}
+	return &paymentInput{Type: paymentInputTypeLNURLPay, LNURLPay: &lightningLNURLPay{
+		ReviewID:     id,
+		Address:      request.Address,
+		Domain:       request.Domain,
+		Description:  lnurlPayDescription(request.MetadataStr),
+		MinAmountSat: msatToSat(request.MinSendable, roundToCeil),
+		MaxAmountSat: msatToSat(request.MaxSendable, roundToFloor),
+	}}, nil
 }
 
 // ParsePaymentInput validates and classifies a lightning input string.
 func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, error) {
+	session := lightning.lnurlReviews.session()
 	if err := lightning.CheckActive(); err != nil {
 		return nil, err
 	}
@@ -262,23 +267,12 @@ func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, e
 
 	case breez_sdk_spark.InputTypeBolt11Invoice:
 		return lightning.bolt11PaymentInput(inputType, nil), nil
-
 	case breez_sdk_spark.InputTypeLnurlPay:
-		lightning.log.Debug("Input is LNURL-Pay request")
-		lnurlPay := toLightningLNURLPay(inputStr, inputType.Field0)
-		return &paymentInput{
-			Type:     paymentInputTypeLNURLPay,
-			LNURLPay: &lnurlPay,
-		}, nil
-
+		return lightning.lnurlPaymentInput(session, inputType.Field0)
 	case breez_sdk_spark.InputTypeLightningAddress:
-		lightning.log.Debug("Input is Lightning address")
-		lnurlPay := toLightningLNURLPay(inputStr, inputType.Field0.PayRequest)
-		lnurlPay.Address = &inputType.Field0.Address
-		return &paymentInput{
-			Type:     paymentInputTypeLNURLPay,
-			LNURLPay: &lnurlPay,
-		}, nil
+		request := inputType.Field0.PayRequest
+		request.Address = &inputType.Field0.Address
+		return lightning.lnurlPaymentInput(session, request)
 
 	case breez_sdk_spark.InputTypeLnurlWithdraw:
 		lightning.log.Debug("Input is unsupported LNURL-Withdraw request")
@@ -703,23 +697,6 @@ func lightningPaymentError(err error) error {
 	return err
 }
 
-func (lightning *Lightning) parseLNURLPayRequest(inputStr string) (*breez_sdk_spark.LnurlPayRequestDetails, error) {
-	input, err := lightning.sdkService.Parse(inputStr)
-	if err != nil {
-		lightning.log.WithError(err).Error("Parse LNURL-Pay request failed")
-		return nil, errLightningInvalidPaymentInput
-	}
-
-	switch inputType := input.(type) {
-	case breez_sdk_spark.InputTypeLnurlPay:
-		return &inputType.Field0, nil
-	case breez_sdk_spark.InputTypeLightningAddress:
-		return &inputType.Field0.PayRequest, nil
-	default:
-		return nil, errLightningInvalidPaymentInput
-	}
-}
-
 func generateIdempotencyKey() (string, error) {
 	key, err := uuid.NewRandom()
 	if err != nil {
@@ -812,7 +789,7 @@ func (lightning *Lightning) prepareBolt11Payment(
 }
 
 func (lightning *Lightning) prepareLNURLPay(
-	inputStr string,
+	reviewID string,
 	amountSat *uint64,
 	idempotencyKey string,
 	sendAll bool,
@@ -823,7 +800,7 @@ func (lightning *Lightning) prepareLNURLPay(
 	if amountSat == nil || *amountSat == 0 {
 		return nil, errLightningInvalidAmount
 	}
-	payRequest, err := lightning.parseLNURLPayRequest(inputStr)
+	payRequest, err := lightning.lnurlReviews.get(reviewID)
 	if err != nil {
 		return nil, err
 	}
@@ -1022,7 +999,7 @@ func (lightning *Lightning) sendLNURLPay(request sendPaymentRequest) error {
 
 	lightning.log.Info("Sending LNURL-Pay payment")
 
-	payRequest, err := lightning.parseLNURLPayRequest(request.PaymentInput)
+	payRequest, err := lightning.lnurlReviews.get(request.PaymentInput)
 	if err != nil {
 		return err
 	}
