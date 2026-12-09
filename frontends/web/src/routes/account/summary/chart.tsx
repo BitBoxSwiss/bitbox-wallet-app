@@ -2,7 +2,7 @@
 
 import { MutableRefObject, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AutoscaleInfoProvider, createChart, IChartApi, LineStyle, ISeriesApi, UTCTimestamp, MouseEventParams, ColorType } from 'lightweight-charts';
+import { AutoscaleInfoProvider, createChart, IChartApi, LineStyle, ISeriesApi, UTCTimestamp, MouseEventParams, ColorType, TickMarkType, Time } from 'lightweight-charts';
 import type { TChartData, TChartTransactionMarkerAmount, TFormattedLineData } from '@/api/account';
 import { Skeleton } from '@/components/skeleton/skeleton';
 import { Amount } from '@/components/amount/amount';
@@ -19,6 +19,7 @@ import { calculateChartValueDifference, getChartVisibleRange } from './chart-ran
 import { Arrow } from '@/components/transactions/components/arrows';
 import type { TChartMarkerData, TMarkerSource } from './chart-markers';
 import { buildChartMarkers } from './chart-markers';
+import { formatChartDate, formatChartTick } from './chart-date';
 import styles from './chart.module.css';
 
 type TProps = {
@@ -87,25 +88,6 @@ const updateRange = (
   } else {
     chart.current.timeScale().fitContent();
   }
-};
-
-const renderDate = (
-  date: number,
-  lang: string,
-  src: string
-) => {
-  return new Date(date).toLocaleString(
-    lang,
-    {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      ...(src === 'hourly' ? {
-        hour: '2-digit',
-        minute: '2-digit',
-      } : null)
-    }
-  );
 };
 
 const autoScaleProvider: AutoscaleInfoProvider = (original) => {
@@ -815,7 +797,17 @@ export const Chart = ({
         value: entry.value,
       };
     }
-    chart.current.applyOptions({ timeScale: { timeVisible: source === 'hourly' } });
+    chart.current.applyOptions({
+      timeScale: {
+        timeVisible: source === 'hourly',
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType, locale: string) => {
+          if (typeof time !== 'number') {
+            return null;
+          }
+          return formatChartTick(time * 1000, locale, source, tickMarkType, time !== activeChartData.at(-1)?.time);
+        },
+      },
+    });
     updateRange(chart, chartDisplay, rangeStartTimestamp);
     const animationFrame = requestAnimationFrame(() => {
       setChartMarkers(source);
@@ -937,6 +929,10 @@ export const Chart = ({
     toolTipValue,
     toolTipTime,
   } = tooltipData;
+  // The final point is a live balance or a snapshot at the rate cutoff.
+  const toolTipDate = formatChartDate(
+    toolTipTime * 1000, i18n.language, source, toolTipTime !== activeChartData.at(-1)?.time,
+  );
   const markerTooltipData = (
     tooltipData.markerID
       ? markerDataByID.current[tooltipData.markerID]
@@ -1012,7 +1008,7 @@ export const Chart = ({
             />
           ) : (
             <span className={styles.diffValue}>
-              {renderDate(toolTipTime * 1000, i18n.language, source)}
+              {toolTipDate}
             </span>
           )}
         </div>
@@ -1061,7 +1057,7 @@ export const Chart = ({
                     <span className={styles.toolTipUnit}>{chartFiat}</span>
                   </h2>
                   <span className={styles.toolTipTime}>
-                    {renderDate(toolTipTime * 1000, i18n.language, source)}
+                    {toolTipDate}
                   </span>
                 </>
               )}

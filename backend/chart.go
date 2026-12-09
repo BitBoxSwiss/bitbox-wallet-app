@@ -257,18 +257,19 @@ func chartTransactionMarkers(
 	}
 }
 
+// addChartData reports missing data if a nonzero balance cannot be valued.
 func (backend *Backend) addChartData(
-	coinCode coin.Code,
+	asset coin.Coin,
 	fiat string,
 	coinDecimals *big.Int,
 	timeseries []accounts.TimeseriesEntry,
 	chartEntries map[int64]RatChartEntry,
-) {
+) bool {
 	for _, e := range timeseries {
-		price := backend.RatesUpdater().HistoricalPriceAt(
-			string(coinCode),
-			fiat,
-			e.Time)
+		price, available := backend.historicalOrLatestPriceAt(asset, fiat, e.Time)
+		if !available && e.Value.BigInt().Sign() != 0 {
+			return true
+		}
 		timestamp := e.Time.Unix()
 		chartEntry := chartEntries[timestamp]
 
@@ -288,20 +289,36 @@ func (backend *Backend) addChartData(
 		}
 		chartEntries[timestamp] = chartEntry
 	}
+	return false
+}
+
+// chartTimeseries samples completed periods at their closing instant. The preceding
+// period's close preserves the initial balance used by performance calculations.
+func chartTimeseries(
+	txs accounts.OrderedTransactions,
+	start, until time.Time,
+	interval time.Duration,
+) ([]accounts.TimeseriesEntry, error) {
+	start = start.Truncate(interval).Add(-time.Nanosecond)
+	if start.After(until) {
+		return nil, nil
+	}
+	return txs.Timeseries(start, until, interval)
 }
 
 func (backend *Backend) addTxsToChart(
-	coinCode coin.Code,
+	asset coin.Coin,
 	logCoinCode coin.Code,
 	fiat string,
 	coinDecimals *big.Int,
 	txs accounts.OrderedTransactions,
 	until time.Time,
+	includeUntil bool,
 	chartEntriesDaily map[int64]RatChartEntry,
 	chartEntriesHourly map[int64]RatChartEntry,
 ) (bool, error) {
 	earliestPriceAvailable := backend.RatesUpdater().HistoryEarliestTimestamp(
-		string(coinCode),
+		string(asset.Code()),
 		fiat)
 
 	earliestTxTime, err := txs.EarliestTime()
@@ -326,8 +343,9 @@ func (backend *Backend) addTxsToChart(
 		return true, nil
 	}
 
-	timeseriesDaily, err := txs.Timeseries(
-		earliestTxTime.Truncate(24*time.Hour),
+	timeseriesDaily, err := chartTimeseries(
+		txs,
+		earliestTxTime,
 		until,
 		24*time.Hour,
 	)
@@ -341,7 +359,8 @@ func (backend *Backend) addTxsToChart(
 
 	// Time from which the chart turns from daily points to hourly points.
 	hourlyFrom := time.Now().AddDate(0, 0, -7).Truncate(24 * time.Hour)
-	timeseriesHourly, err := txs.Timeseries(
+	timeseriesHourly, err := chartTimeseries(
+		txs,
 		hourlyFrom,
 		until,
 		time.Hour,
@@ -354,9 +373,24 @@ func (backend *Backend) addTxsToChart(
 		return false, err
 	}
 
-	backend.addChartData(coinCode, fiat, coinDecimals, timeseriesDaily, chartEntriesDaily)
-	backend.addChartData(coinCode, fiat, coinDecimals, timeseriesHourly, chartEntriesHourly)
-	return false, nil
+	if includeUntil && (len(timeseriesDaily) > 0 || len(timeseriesHourly) > 0) {
+		// A snapshot at the shared rate cutoff anchors dots in the last available period.
+		cutoff, err := txs.Timeseries(until, until, time.Hour)
+		if err != nil {
+			return false, err
+		}
+		if last := len(timeseriesDaily) - 1; last >= 0 && timeseriesDaily[last].Time.Unix() != until.Unix() {
+			timeseriesDaily = append(timeseriesDaily, cutoff...)
+		}
+		if last := len(timeseriesHourly) - 1; last >= 0 && timeseriesHourly[last].Time.Unix() != until.Unix() {
+			timeseriesHourly = append(timeseriesHourly, cutoff...)
+		}
+	}
+
+	if backend.addChartData(asset, fiat, coinDecimals, timeseriesDaily, chartEntriesDaily) {
+		return true, nil
+	}
+	return backend.addChartData(asset, fiat, coinDecimals, timeseriesHourly, chartEntriesHourly), nil
 }
 
 // ChartData assembles chart data for all active accounts. Lightning is included on a best-effort
@@ -384,6 +418,11 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 	}
 	isUpToDate := now.Sub(until) < 2*time.Hour
 	lastTimestamp := until.UnixMilli()
+	chartUntil := until
+	if isUpToDate {
+		// Recent closes use the latest price until their historical rates are available.
+		chartUntil = now
+	}
 
 	currentTotal := new(big.Rat)
 	performanceTotal := new(big.Rat)
@@ -445,12 +484,13 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 		}
 
 		accountChartDataMissing, err := backend.addTxsToChart(
-			account.Coin().Code(),
+			account.Coin(),
 			account.Coin().Code(),
 			fiat,
 			coinDecimals,
 			txs,
-			until,
+			chartUntil,
+			!isUpToDate,
 			chartEntriesDaily,
 			chartEntriesHourly,
 		)
@@ -509,12 +549,13 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 
 			if !chartDataMissing {
 				lightningChartDataMissing, err := backend.addTxsToChart(
-					coin.CodeBTC,
+					btcCoin,
 					coinCodeLightning,
 					fiat,
 					coin.DecimalsExp(btcCoin, false),
 					lightningTxs,
-					until,
+					chartUntil,
+					!isUpToDate,
 					chartEntriesDaily,
 					chartEntriesHourly,
 				)

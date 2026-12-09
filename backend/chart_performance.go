@@ -16,7 +16,7 @@ import (
 type ChartPerformance struct {
 	// MoneyWeightedReturn is the money-weighted return for the range.
 	MoneyWeightedReturn *float64 `json:"moneyWeightedReturn"`
-	// StartTimestamp is the canonical start of the chart range. It is nil for the all-time range.
+	// StartTimestamp is one second before the requested chart start. It is nil for the all-time range.
 	StartTimestamp *int64 `json:"startTimestamp"`
 }
 
@@ -421,26 +421,30 @@ func computeChartPerformance(
 	chartTotal *float64,
 ) ChartPerformanceByDisplay {
 	roundedHour := utcRoundedHour(now)
+	// Include the preceding close when a range starts at a sampling boundary.
+	weekStart := roundedHour.AddDate(0, 0, -7).Add(-time.Second)
+	monthStart := roundedHour.AddDate(0, -1, 0).Add(-time.Second)
+	yearStart := roundedHour.AddDate(-1, 0, 0).Add(-time.Second)
 
 	return ChartPerformanceByDisplay{
 		Week: chartPerformanceForRange(
 			chartDataHourly,
 			cashFlows,
-			roundedHour.AddDate(0, 0, -7),
+			weekStart,
 			now,
 			chartTotal,
 		),
 		Month: chartPerformanceForRange(
 			chartDataDaily,
 			cashFlows,
-			roundedHour.AddDate(0, -1, 0),
+			monthStart,
 			now,
 			chartTotal,
 		),
 		Year: chartPerformanceForRange(
 			chartDataDaily,
 			cashFlows,
-			roundedHour.AddDate(-1, 0, 0),
+			yearStart,
 			now,
 			chartTotal,
 		),
