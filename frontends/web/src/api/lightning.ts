@@ -48,6 +48,7 @@ export type TLightningSDKStatus = 'inactive' | 'initializing' | 'ready' | 'faile
 export type TLightningURI = {
   revision: number;
   input: string | null;
+  lookupHost?: string;
 };
 
 export const getLightningURI = (): Promise<TLightningURI> => apiGet('lightning/uri');

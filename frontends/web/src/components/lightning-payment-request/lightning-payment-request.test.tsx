@@ -191,6 +191,21 @@ describe('Lightning payment request overlay', () => {
     expect(mocks.pageUnmounted).not.toHaveBeenCalled();
   });
 
+  // A queued provider needs its own approval. Cancelling the first lookup makes no parse request.
+  it('asks before contacting each external lookup host', async () => {
+    renderApp();
+    act(() => onURI({ revision: 1, input: 'alice@first.example', lookupHost: 'first.example' }));
+    expect(await screen.findByText('first.example')).toBeInTheDocument();
+    act(() => onURI({ revision: 2, input: 'bob@second.example', lookupHost: 'second.example' }));
+    fireEvent.click(screen.getByRole('button', { name: 'dialog.cancel' }));
+    expect(await screen.findByText('second.example')).toBeInTheDocument();
+    expect(lightningApi.getParsePaymentInput).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'button.continue' }));
+    await review();
+    expect(lightningApi.getParsePaymentInput).toHaveBeenCalledExactlyOnceWith({ s: 'bob@second.example' });
+    expect(lightningApi.postSendPayment).not.toHaveBeenCalled();
+  });
+
   // Activation stays a separate user action; external requests cannot initiate or resume setup.
   it('only shows an activation-required message when Lightning is inactive', async () => {
     vi.mocked(useLightning).mockReturnValue({

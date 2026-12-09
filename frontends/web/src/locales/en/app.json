@@ -1936,6 +1936,7 @@
       "lnurlPay": {
         "invalidAmount": "Enter an amount between {{minAmount}} and {{maxAmount}} sats."
       },
+      "lookupPrompt": "To review this payment, allow BitBoxApp to contact:",
       "onChain": "On-chain",
       "pasteClipboard": "Paste from clipboard",
       "qrCode": {

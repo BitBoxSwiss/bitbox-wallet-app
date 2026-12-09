@@ -13,17 +13,20 @@ type uriRequest struct {
 	Revision uint64 `json:"revision"`
 	// Nil means no pending link; an empty input must still be shown as invalid.
 	Input *string `json:"input"`
+	// Only network-assisted inputs need consent to contact a provider before payment review.
+	LookupHost string `json:"lookupHost,omitempty"`
 }
 
 // HandleURI retains the input from a lightning: or lightning:// URI until the frontend can open it.
 // The backend validates the scheme; the SDK validates the payment input once Lightning is ready.
 func (lightning *Lightning) HandleURI(uri string) {
-	_, input, _ := strings.Cut(uri, ":")
-	input = strings.TrimPrefix(input, "//")
+	input := unwrapLightningURI(uri)
+	// This is the same offline classification used by ParsePaymentInput. Invalid inputs have
+	// no lookup host and will be rejected before the SDK is called.
+	target, _ := paymentTargetFor(input)
 	lightning.uriLock.Lock()
-	lightning.uri.Revision++
-	lightning.uri.Input = &input
-	request := lightning.uri
+	request := uriRequest{Revision: lightning.uri.Revision + 1, Input: &input, LookupHost: target.host}
+	lightning.uri = request
 	lightning.uriLock.Unlock()
 	lightning.notifyURI(request)
 }
@@ -42,9 +45,8 @@ func (lightning *Lightning) ClearURI(revision uint64) {
 		lightning.uriLock.Unlock()
 		return
 	}
-	lightning.uri.Revision++
-	lightning.uri.Input = nil
-	request := lightning.uri
+	request := uriRequest{Revision: lightning.uri.Revision + 1}
+	lightning.uri = request
 	lightning.uriLock.Unlock()
 	lightning.notifyURI(request)
 }
