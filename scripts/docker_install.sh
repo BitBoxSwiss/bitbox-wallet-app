@@ -17,7 +17,7 @@ apt-get install -y --no-install-recommends \
     sudo \
     less \
     net-tools \
-    nodejs=26.13.1-1nodesource1 \
+    nodejs=26.15.0-1nodesource1 \
     g++ \
     dnsutils \
     gcc-mingw-w64-x86-64

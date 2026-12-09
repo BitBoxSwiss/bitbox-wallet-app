@@ -3,7 +3,7 @@
   "name": "bitboxapp",
   "version": "0.0.0",
   "engines": {
-    "node": ">=26.13.1 <27"
+    "node": ">=26.15.0 <27"
   },
   "devDependencies": {
     "@eslint-react/eslint-plugin": "^5.30.5",
