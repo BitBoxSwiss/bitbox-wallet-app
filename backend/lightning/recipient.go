@@ -4,6 +4,7 @@ package lightning
 
 import (
 	"net/mail"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
@@ -26,6 +27,11 @@ var cashTagUsername = regexp.MustCompile(`^[0-9]*[A-Za-z][A-Za-z0-9]*$`)
 
 // Breez uses full Unicode lowercasing, which can expand a single character (e.g. İ).
 func recipientLower(s string) string { return cases.Lower(language.Und).String(s) }
+
+// The account must occupy exactly one segment in both provider lookups and payment reviews.
+func lnurlAccountPath(username string) string {
+	return "/.well-known/lnurlp/" + url.PathEscape(username)
+}
 
 func invisibleRecipientRune(r rune) bool {
 	// Braille pattern blank is a symbol even though it renders as whitespace.
