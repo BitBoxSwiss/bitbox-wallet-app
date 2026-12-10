@@ -37,9 +37,6 @@
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 
-	<key>LSMinimumSystemVersion</key>
-	<string>12.0</string>
-
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.finance</string>
 
