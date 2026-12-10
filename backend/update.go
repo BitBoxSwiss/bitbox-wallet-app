@@ -102,6 +102,9 @@ func checkForUpdate(
 		return nil, errp.WithStack(err)
 	}
 
+	if updateFile.NewVersion == nil {
+		return nil, errp.New("update response is missing its version")
+	}
 	if versioninfo.Version.AtLeast(updateFile.NewVersion) {
 		return nil, nil
 	}
