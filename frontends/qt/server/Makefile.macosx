@@ -6,10 +6,10 @@ CGO=1
 BUILDMODE=c-shared
 GOOS=darwin
 
+darwin: export CGO_CFLAGS := -g ${GODARWINSECFLAGS} ${CFLAGS}
+darwin: export CGO_LDFLAGS := ${GODARWINLDFLAGS} ${LFLAGS}
+darwin: export MACOSX_DEPLOYMENT_TARGET := ${MACOS_MIN_VERSION}
 darwin:
-	CGO_CFLAGS="-g ${GODARWINSECFLAGS} ${CFLAGS}" \
-	CGO_LDFLAGS="${GODARWINLDFLAGS} ${LFLAGS}" \
-	MACOSX_DEPLOYMENT_TARGET=${MACOS_MIN_VERSION} \
 	GOARCH=arm64 CGO_ENABLED=${CGO} GOOS=${GOOS} \
 	go build -trimpath -ldflags="$(GO_RELEASE_LDFLAGS)" \
 		-x -mod=vendor -buildmode="c-shared" -o ${LIBNAME}_arm64.so
