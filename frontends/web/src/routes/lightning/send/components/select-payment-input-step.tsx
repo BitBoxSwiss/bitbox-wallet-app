@@ -215,7 +215,7 @@ export const SelectPaymentInputStep = ({
   return (
     <div className={`${styles.inputView || ''} ${inputClosing ? styles.inputViewClosing || '' : ''}`}>
       <form className={styles.inputForm} onSubmit={handleSubmit}>
-        <View>
+        <View withBottomMenu>
           <ViewContent>
             {inputError && (
               <Message type="warning">

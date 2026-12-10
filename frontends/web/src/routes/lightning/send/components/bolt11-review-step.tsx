@@ -56,7 +56,10 @@ export const Bolt11ReviewStep = ({
   }
 
   return (
-    <View fitContent minHeight="100%">
+    <View
+      fitContent
+      minHeight="100%"
+      withBottomMenu>
       <ViewContent>
         <Grid col="1">
           <Column>
