@@ -212,6 +212,8 @@ jobs:
         with:
           # Take Go version to install from go.mod.
           go-version-file: 'go.mod'
+      - name: Test native updater
+        run: go test -mod=vendor ./backend/appupdate/...
       - name: Install Node.js
         uses: actions/setup-node@v6
         with:
@@ -301,6 +303,9 @@ jobs:
       - name: Build Windows artifacts
         id: build
         uses: ./.github/actions/build-windows
+      # The build action installs the pinned Go toolchain.
+      - name: Test native updater
+        run: go test -mod=vendor ./backend/appupdate/...
 
   report-artifacts:
     needs: [android, qt-linux, macos, windows]
