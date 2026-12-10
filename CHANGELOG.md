@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v4.53.2
+
 ## v4.53.1
 - Extend Windows code signing to the BitBoxApp executable, previously unsigned DLLs, and the uninstaller
 
