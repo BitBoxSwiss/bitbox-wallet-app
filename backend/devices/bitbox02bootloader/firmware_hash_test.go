@@ -15,19 +15,19 @@ import (
 var releaseFirmwareHashes = map[bitbox02common.Product]map[uint32]string{
 	bitbox02common.ProductBitBox02Multi: {
 		56: "7d2f1324ba17748184602c1b80dca892f02e558b4192f404dac7d3251ab1ccf1",
-		58: "df6bde6c393ec6e887354a82a6433afe5fa8032b3763ed3de0bfe3aed303b939",
+		59: "198ae29f1a4868d3c2e0bf5936c43571dd73d399bd319ca3eb78146e0fac80f8",
 	},
 	bitbox02common.ProductBitBox02BTCOnly: {
 		56: "88992c7882a99de3058298a07e768f1dfc7fe79d71f59379f8d19f7ccd85239b",
-		58: "09d981626c3858b37a29add954506cfac8915bc16ee89a23468ea7541e84b039",
+		59: "28eae7b78e94cbf2272dd0b7ce40b17d717101df216aba371f8bb96c96c03465",
 	},
 	bitbox02common.ProductBitBox02PlusMulti: {
 		56: "7e2b9b9cc9bf28102c56cdb131df7af1252a13dfeea6d3647ae1d160ad150a74",
-		58: "41c09591e29b9dec890d81df0a6ea835466956758f10f53e8d43437df6bd5f74",
+		59: "fbfd11f8edaad46f0a1c58b6b5d27257c244816569f63101379785f8eb074ddb",
 	},
 	bitbox02common.ProductBitBox02PlusBTCOnly: {
 		56: "aef2f6dfe2f6ae1fc012d90511cdc2142e8cc24e1fe428445a88fedd3216eb0d",
-		58: "289bb8e58590b71ed0b2b0966a50601ca818b19904c176a5c4c722e01827a626",
+		59: "da9b1f26ba00c041c57797b5a3f4db29ab2e3bf59169e70490dc927181f6ff86",
 	},
 }
 
