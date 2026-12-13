@@ -45,6 +45,8 @@ buildweb:
 	cd ${WEBROOT} && npm run check-licenses
 	cd ${WEBROOT} && npm run generate-licenses && git diff --exit-code -- public/licenses-npm.json
 	cd ${WEBROOT} && npm run build
+	# All app packages must omit the development widget pages.
+	test ! -e ${WEBROOT}/build/btcdirect && test ! -e ${WEBROOT}/build/bitrefill
 webdev:
 	cd ${WEBROOT} && $(MAKE) dev
 weblint:
