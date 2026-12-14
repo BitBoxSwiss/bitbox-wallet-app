@@ -22,6 +22,7 @@ type TViewProps = {
   verticallyCentered?: boolean;
   width?: string;
   withBottomBar?: boolean;
+  withBottomMenu?: boolean;
   withMobileSafetyMargin?: boolean;
 };
 
@@ -37,6 +38,7 @@ type TViewProps = {
  * @param verticallyCentered centers all text content in the view, has no effect in dialog mode
  * @param width can be used to overwrite the default width of the inner area
  * @param withBottomBar enables a footer with some logo and language switch
+ * @param withBottomMenu fixes ViewButtons above the bottom navigation on mobile, should only be used in views where bottom navigation is present
  * @param withMobileSafetyMargin adds a small horizontal inset on mobile
  */
 export const View = ({
@@ -51,6 +53,7 @@ export const View = ({
   verticallyCentered = false,
   width,
   withBottomBar,
+  withBottomMenu,
   withMobileSafetyMargin = false,
 }: TViewProps) => {
   const { isDarkMode } = useDarkmode();
@@ -60,6 +63,7 @@ export const View = ({
     ${verticallyCentered && style.verticallyCentered || ''}
     ${dialog && style.dialog || ''}
     ${withMobileSafetyMargin && style.withMobileSafetyMargin || ''}
+    ${withBottomMenu && style.withBottomMenu || ''}
   `;
   let classNames = style.inner;
   if (fitContent || scrollableContent) {

@@ -11,7 +11,7 @@ import { LightningContact } from '@/components/lightning-contact/lightning-conta
 import { Skeleton } from '@/components/skeleton/skeleton';
 import { useMountedRef } from '@/hooks/mount';
 import { useContacts } from '../../contacts/use-contacts';
-import styles from '../send.module.css';
+import styles from './send.module.css';
 
 const useInvoiceAmount = (amountSat?: number) => {
   const [invoiceAmount, setInvoiceAmount] = useState<TAmountWithConversions>();
