@@ -1617,7 +1617,7 @@
   {
     "name": "ws",
     "versions": [
-      "7.5.13"
+      "7.5.14"
     ],
     "license": "MIT",
     "repository": "https://github.com/websockets/ws",
