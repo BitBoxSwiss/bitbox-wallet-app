@@ -121,12 +121,9 @@
 }
 
 .note {
+    flex: 1 1 20rem;
     margin-bottom: 0;
-    width: 80%;
-}
-
-.noteLabel {
-    width: 15%;
+    min-width: 0;
 }
 
 .noteError {
@@ -141,6 +138,7 @@
     display: flex;
     flex-direction: row;
     flex-wrap: wrap;
+    gap: var(--space-eight) var(--space-quarter);
     justify-content: space-between;
     padding: 0;
 }
@@ -185,14 +183,4 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-}
-
-@media (max-width: 768px) {
-    .note {
-        width: 65%;
-    }
-    
-    .noteLabel {
-        width: 30%;
-    }
 }
