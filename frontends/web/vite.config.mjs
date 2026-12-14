@@ -24,6 +24,9 @@ export default defineConfig((env) => {
       } : {},
     },
     build: {
+      // Serve local widget wrappers only in development. Packaged apps use hosted widgets
+      // and bundle public/licenses-npm.json through the import in licenses.tsx.
+      copyPublicDir: false,
       modulePreload: false,
       outDir: 'build',
       target: ['chrome122', 'safari16'],
