@@ -113,7 +113,7 @@ const AmountAndDate = ({
   return (
     <div className={styles.amountContainer}>
       <span className={styles.amount}>
-        {amountSign}<AmountWithUnit amount={amount} unitClassName={styles.headerAmountUnit} />
+        {amountSign}<AmountWithUnit amount={amount} unitClassName={styles.headerAmountUnit} wrap />
       </span>
       <span className={styles.amountFiat}>
         {amountAtTimeSign}<AmountWithUnit amount={transactionInfo.amountAtTime} convertToFiat unitClassName={styles.headerFiatUnit} />
