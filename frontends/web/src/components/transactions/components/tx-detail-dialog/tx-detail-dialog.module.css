@@ -13,11 +13,18 @@
     flex-shrink: 0;
 }
 
-.row {
+.row,
+.statusContainer,
+.noteContainer {
     align-items: center;
     display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
+    gap: var(--space-eight) var(--space-quarter);
+}
+
+.row > :last-child,
+.transferDirection {
+    margin-left: auto;
 }
 
 .copyableInputContainer {
@@ -75,10 +82,6 @@
 }
 
 .statusContainer {
-    align-items: center;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
     margin-bottom: calc(var(--space-half) + var(--space-quarter));
     width: 100%;
 }
@@ -134,12 +137,6 @@
 }
 
 .noteContainer {
-    align-items: center;
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: var(--space-eight) var(--space-quarter);
-    justify-content: space-between;
     padding: 0;
 }
 
