@@ -80,14 +80,31 @@
   }
 }
 @media (max-width: 560px) {
+  /* Let the amounts move below the labels when their longest words don't fit. */
+  .txContent {
+    flex-wrap: wrap;
+  }
+  .txInfoColumn {
+    flex-basis: min-content;
+  }
+  .txNoteWithAddress,
+  .txDate,
+  .txProgress {
+    word-break: keep-all;
+  }
   .txAmountsColumn {
     flex: 0 0 auto;
+    margin-left: auto;
+    max-width: 100%;
     padding-left: 24px;
   }
 }
 @media (max-width: 425px) {
+  .txIcon {
+    flex-basis: 40px;
+  }
   .txAmountsColumn {
-    padding-left: 12px;
+    padding-inline: var(--space-quarter);
   }
 }
 
