@@ -39,13 +39,31 @@ export const Deals = ({
     <>
       {!marketDealsResponse && <Skeleton />}
       {marketDealsResponse?.success === false ? (
-        <p className={style.noExchangeText}>
-          {marketDealsResponse?.success === false && (
-            marketDealsResponse.errorCode
-              ? t('exchange.buySell.' + marketDealsResponse.errorCode)
-              : marketDealsResponse.errorMessage
-          )}
-        </p>
+        action === 'loan' ? (
+          <div key={'firefish' /*vendor.vendorName*/} className={style.actionableItemContainer}>
+            <ActionableItem
+              key={'firefish' /*vendor.vendorName*/}
+              onClick={() => {
+                goToVendor('firefish');
+              }}>
+              <VendorDeals
+                deals={[{
+                  fee: 2,
+                  isHidden: false
+                }]}
+                vendorName={'firefish'}
+              />
+            </ActionableItem>
+          </div>
+        ) : (
+          <p className={style.noExchangeText}>
+            {marketDealsResponse?.success === false && (
+              marketDealsResponse.errorCode
+                ? t('exchange.buySell.' + marketDealsResponse.errorCode)
+                : marketDealsResponse.errorMessage
+            )}
+          </p>
+        )
       ) : (
         <div className={style.exchangeProvidersContainer}>
           {marketDealsResponse?.success && action === 'otc' && (
