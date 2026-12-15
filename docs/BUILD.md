@@ -172,6 +172,22 @@ Alternatively, use **Actions → Verify Windows release → Run workflow** with 
 or installer URL. Supply `source_ref` for URLs without a release tag. The workflow performs the
 rebuild and verification, and also runs on publication; upload the installer before publishing.
 
+### Update the Windows Node.js pin
+
+Download `node-v<VERSION>-win-x64.zip` from the [Node.js release directory](https://nodejs.org/dist/)
+and verify its SHA-256 against the release's `SHASUMS256.txt`. The standalone `win-x64/node.exe`
+can have a different hash from the executable in the ZIP and MSI.
+
+Extract the ZIP and run this command from the directory containing `node.exe` on macOS or Linux.
+
+```sh
+shasum -a 256 node.exe node_modules/npm/bin/npm-cli.js node_modules/npm/package.json npm npm.cmd
+```
+
+In [`windows-toolchain.json`](../frontends/qt/windows-toolchain.json), update `node.version`,
+the x64 MSI URL, the install instructions and the hashes in `node.files`. Read the bundled npm
+version from `node_modules/npm/package.json` in the extracted ZIP.
+
 ## Android
 
 ### Build
