@@ -21,7 +21,7 @@
 
 @media (max-width: 768px) {
   .txContent {
-    padding: 10px 0 8px 0;
+    padding: 10px var(--space-half) 8px 0;
   }
 }
 
@@ -48,11 +48,6 @@
     width: 24px;
   }
 }
-@media (max-width: 560px) {
-  .txIcon {
-    flex-basis: 63px;
-  }
-}
 
 .txInfoColumn {
   align-self: center;
@@ -76,18 +71,39 @@
 }
 @media (max-width: 768px) {
   .txAmountsColumn {
-    padding-right: var(--space-half);
+    padding-right: 0;
   }
 }
 @media (max-width: 560px) {
+  /* Let the amounts move below the labels when their longest words don't fit. */
+  .txContent {
+    --tx-icon-width: 63px;
+    flex-wrap: wrap;
+  }
+  .txIcon {
+    flex-basis: var(--tx-icon-width);
+  }
+  .txInfoColumn {
+    flex-basis: min-content;
+    /* An unbroken note can wrap once it has all the space beside the icon. */
+    max-width: calc(100% - var(--tx-icon-width));
+    overflow-wrap: break-word;
+    word-break: keep-all;
+  }
   .txAmountsColumn {
     flex: 0 0 auto;
+    margin-left: auto;
+    max-width: 100%;
     padding-left: 24px;
   }
 }
 @media (max-width: 425px) {
+  .txContent {
+    --tx-icon-width: 40px;
+    padding-right: var(--space-quarter);
+  }
   .txAmountsColumn {
-    padding-left: 12px;
+    padding-left: var(--space-quarter);
   }
 }
 
