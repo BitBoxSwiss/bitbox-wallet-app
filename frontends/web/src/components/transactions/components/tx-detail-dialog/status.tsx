@@ -29,11 +29,9 @@ export const TxStatusDetail = ({
         isComplete={isComplete}
       />
       <span>
-        {statusText}{status === 'pending' && (
-          <span>
-            {`(${numConfirmations}/${numConfirmationsComplete})`}
-          </span>
-        )}
+        {status === 'pending'
+          ? `${statusText} (${numConfirmations}/${numConfirmationsComplete})`
+          : statusText}
       </span>
     </div>
   );
