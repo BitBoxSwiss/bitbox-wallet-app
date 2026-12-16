@@ -13,11 +13,18 @@
     flex-shrink: 0;
 }
 
-.row {
+.row,
+.statusContainer,
+.noteContainer {
     align-items: center;
     display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
+    gap: var(--space-eight) var(--space-quarter);
+}
+
+.row > :last-child,
+.transferDirection {
+    margin-left: auto;
 }
 
 .copyableInputContainer {
@@ -75,10 +82,6 @@
 }
 
 .statusContainer {
-    align-items: center;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
     margin-bottom: calc(var(--space-half) + var(--space-quarter));
     width: 100%;
 }
@@ -121,12 +124,9 @@
 }
 
 .note {
+    flex: 1 1 20rem;
     margin-bottom: 0;
-    width: 80%;
-}
-
-.noteLabel {
-    width: 15%;
+    min-width: 0;
 }
 
 .noteError {
@@ -137,11 +137,6 @@
 }
 
 .noteContainer {
-    align-items: center;
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-content: space-between;
     padding: 0;
 }
 
@@ -187,14 +182,4 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-}
-
-@media (max-width: 768px) {
-    .note {
-        width: 65%;
-    }
-    
-    .noteLabel {
-        width: 30%;
-    }
 }
