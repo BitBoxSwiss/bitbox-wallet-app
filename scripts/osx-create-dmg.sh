@@ -17,6 +17,12 @@ if [ ! -d "$APP" ]; then
 	exit 1
 fi
 
+BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+if [ "$BUNDLE_VERSION" != "$APP_VERSION" ]; then
+    echo "Bundle version ($BUNDLE_VERSION) does not match APP_VERSION ($APP_VERSION)." >&2
+    exit 1
+fi
+
 if [ -f "$INSTALLER" ]; then
     echo "Removing existing installer file: $INSTALLER"
     rm "$INSTALLER"
