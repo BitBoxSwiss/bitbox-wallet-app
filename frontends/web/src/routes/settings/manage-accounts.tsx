@@ -11,11 +11,12 @@ import { alertUser } from '@/components/alert/Alert';
 import { Button, Input, Label } from '@/components/forms';
 import { Logo } from '@/components/icon/logo';
 import { ChevronDownDark, EditActive, EyeOpenedDark, Plus } from '@/components/icon';
-import { Column, Grid, GuideWrapper, GuidedContent, Header, Main } from '@/components/layout';
+import { Column, Grid, GuideWrapper, GuidedContent, Main } from '@/components/layout';
 import { Toggle } from '@/components/toggle/toggle';
 import { Dialog, DialogButtons } from '@/components/dialog/dialog';
 import { Message } from '@/components/message/message';
 import { WithSettingsTabs } from './components/tabs';
+import { ManageHeader } from './components/manage-header';
 import { View, ViewContent } from '@/components/view/view';
 import { AccountGuide } from './manage-account-guide';
 import { WatchonlySetting } from './components/manage-accounts/watchonlySetting';
@@ -185,13 +186,7 @@ export const ManageAccounts = () => {
     <GuideWrapper>
       <GuidedContent>
         <Main>
-          <Header
-            variant="navigation"
-            desktopTitle={t('settings.title')}
-            hideSidebarToggler
-            mobileBackButton
-            title={t('manageAccounts.title')}
-          />
+          <ManageHeader title={t('manageAccounts.title')} />
           <View fullscreen={false}>
             <ViewContent>
               <WithSettingsTabs hideMobileMenu>

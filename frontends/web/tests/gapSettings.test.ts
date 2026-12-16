@@ -23,8 +23,8 @@ test('Gap limits are correctly saved', async ({ page, host, frontendPort, servew
   });
 
   await test.step('Type into gap limit inputs', async () => {
-    await page.getByRole('link', { name: 'Settings' }).click();
-    await page.getByRole('link', { name: 'Advanced settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Custom gap limit settings' }).click();
 
     const recvInput = page.locator('#gapLimitReceive');

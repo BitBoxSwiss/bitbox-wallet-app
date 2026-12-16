@@ -69,7 +69,7 @@ test('AOPP', async ({ page, host, frontendPort, servewalletPort }, testInfo) => 
 
   await test.step('Add second RBTC account', async () => {
     await page.goto('/#/account-summary');
-    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
     await page.getByRole('link', { name: 'Manage Accounts' }).click();
     await page.getByRole('button', { name: 'Add account' }).click();
     await page.getByRole('button', { name: 'Add account' }).click();

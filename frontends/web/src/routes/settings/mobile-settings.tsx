@@ -8,19 +8,12 @@ import { Header, Main } from '@/components/layout';
 import { useOnlyVisitableOnMobile } from '@/hooks/onlyvisitableonmobile';
 import { Tabs, WithSettingsTabs } from './components/tabs';
 
-/**
- * The "index" page of the settings
- * that will only be shown on Mobile.
- *
- * The data will be the same as the "tabs"
- * we see on Desktop, as it's the equivalent
- * of "tabs" on Mobile.
- **/
+/** Mobile list of Manage destinations, also rendered as tabs on desktop. */
 export const MobileSettings = () => {
   const { t } = useTranslation();
   const [, navigate] = useLocation();
-  useOnlyVisitableOnMobile('/settings/general');
-  const { hasBottomNavigation } = useAppState();
+  const { hasBottomNavigation, hasAccounts } = useAppState();
+  useOnlyVisitableOnMobile(hasAccounts ? '/settings/manage-accounts' : '/settings/no-accounts');
 
   return (
     <Main>
@@ -29,7 +22,7 @@ export const MobileSettings = () => {
         desktopTitle={null}
         mobileBackButton={!hasBottomNavigation}
         onBack={hasBottomNavigation ? undefined : () => navigate('/')}
-        title={t('settings.title')}
+        title={t('settings.manage')}
       />
       <View fullscreen={false}>
         <ViewContent>

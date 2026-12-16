@@ -3,9 +3,10 @@
 import { useState, useEffect } from 'react';
 import { useLoad } from '@/hooks/api';
 import { useTranslation } from 'react-i18next';
-import { GuideWrapper, GuidedContent, Header, Main } from '@/components/layout';
+import { GuideWrapper, GuidedContent, Main } from '@/components/layout';
 import { ViewContent, View } from '@/components/view/view';
 import { WithSettingsTabs } from './components/tabs';
+import { ManageHeader } from './components/manage-header';
 import { ManageBackupSetting } from './components/device-settings/manage-backup-setting';
 import { ShowRecoveryWordsSetting } from './components/device-settings/show-recovery-words-setting';
 import { GoToStartupSettings } from './components/device-settings/go-to-startup-settings';
@@ -55,13 +56,7 @@ export const BB02Settings = ({
     <GuideWrapper>
       <GuidedContent>
         <Main>
-          <Header
-            variant="navigation"
-            desktopTitle={t('sidebar.settings')}
-            hideSidebarToggler
-            mobileBackButton
-            title={t('sidebar.device')}
-          />
+          <ManageHeader title={t('sidebar.device')} />
           <View fullscreen={false}>
             <ViewContent>
               <WithSettingsTabs hideMobileMenu>
