@@ -61,7 +61,11 @@ const MoonPayInfo = ({ cardFee, bankTransferFee }: TMoonPayInfoProps) => {
     <div className={style.container}>
       <p>{t('buy.exchange.infoContent.moonpay.supportedCurrencies')}</p>
       <br />
-      <p><A href="https://support.moonpay.com/hc/en-gb/articles/360011931457-Which-fiat-currencies-are-supported-">{t('buy.exchange.infoContent.moonpay.fullCurrenciesList')}</A></p>
+      <p>
+        <A href="https://bitbox.swiss/redirects/moonpay-currencies-en/">
+          {t('buy.exchange.infoContent.moonpay.fullCurrenciesList')}
+        </A>
+      </p>
       <br />
       <p><b>{t('buy.exchange.infoContent.moonpay.payment.title')}</b></p>
       <br />
@@ -78,7 +82,11 @@ const MoonPayInfo = ({ cardFee, bankTransferFee }: TMoonPayInfoProps) => {
       <br/>
       <p><i>{t('buy.exchange.infoContent.moonpay.payment.asteriskText')}</i></p>
       <br />
-      <p><A href="https://support.moonpay.com/hc/en-gb/articles/4406210084113-What-payment-methods-do-you-support-">{t('buy.exchange.infoContent.moonpay.payment.learnMore')}</A></p>
+      <p>
+        <A href="https://bitbox.swiss/redirects/moonpay-payment-methods-en/">
+          {t('buy.exchange.infoContent.moonpay.payment.learnMore')}
+        </A>
+      </p>
       <br />
       <p><b>{t('buy.exchange.infoContent.moonpay.fees.title')}</b></p>
       <ul>
