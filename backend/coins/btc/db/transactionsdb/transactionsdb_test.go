@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -227,14 +228,7 @@ func TestTxQuick(t *testing.T) {
 			if txInfo.Height != expectedHeight {
 				return false
 			}
-			if setHeaderTimestamp {
-				if txInfo.HeaderTimestamp == nil {
-					return false
-				}
-				if txInfo.HeaderTimestamp.UnixNano() != headerTimestamp.UnixNano() {
-					return false
-				}
-			} else if txInfo.HeaderTimestamp != nil {
+			if txInfo.Inclusion == nil || txInfo.HeaderTimestamp != nil {
 				return false
 			}
 			if txInfo.CreatedTimestamp == nil {
@@ -244,20 +238,22 @@ func TestTxQuick(t *testing.T) {
 				return false
 			}
 			allTxHashes[expectedTxHash] = struct{}{}
-			allUnverifiedTxHashes[expectedTxHash] = struct{}{}
+			if expectedHeight > 0 {
+				allUnverifiedTxHashes[expectedTxHash] = struct{}{}
+			}
 			return checkTxHashes()
 		}
 		require.NoError(t, quick.Check(f, nil))
 
 		for txHash := range allUnverifiedTxHashes {
 			t.Run("", func(t *testing.T) {
-				expectedHeaderTimestamp := time.Unix(time.Now().Unix(), 123)
-				require.NoError(t, tx.MarkTxVerified(txHash, expectedHeaderTimestamp))
+				block := chainhash.HashH([]byte("block"))
+				require.NoError(t, tx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block}))
 				delete(allUnverifiedTxHashes, txHash)
 				require.True(t, checkTxHashes())
 				txInfo, err := tx.TxInfo(txHash)
 				require.NoError(t, err)
-				require.Equal(t, expectedHeaderTimestamp.String(), txInfo.HeaderTimestamp.String())
+				require.Equal(t, &block, txInfo.Inclusion.BlockHash)
 				now := time.Now()
 				require.NotNil(t, txInfo.CreatedTimestamp)
 				require.True(t,
@@ -271,7 +267,8 @@ func TestTxQuick(t *testing.T) {
 	})
 }
 
-func TestPutTxHeaderTimestampNotOverwrittenWithNil(t *testing.T) {
+// A changed height clears a rejection so the new claim can be verified independently.
+func TestPutTxHeightInvalidatesRejection(t *testing.T) {
 	testTx(func(tx *Tx) {
 		msgTx := &wire.MsgTx{
 			Version: wire.TxVersion,
@@ -286,13 +283,16 @@ func TestPutTxHeaderTimestampNotOverwrittenWithNil(t *testing.T) {
 		t1 := time.Unix(123456, 789)
 		require.NoError(t, tx.PutTx(txHash, msgTx, 100, &t1))
 
-		// Should not clear existing HeaderTimestamp.
+		block := chainhash.HashH(nil)
+		require.NoError(t, tx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block, Failed: true}))
 		require.NoError(t, tx.PutTx(txHash, msgTx, 101, nil))
 
 		txInfo, err := tx.TxInfo(txHash)
 		require.NoError(t, err)
-		require.NotNil(t, txInfo.HeaderTimestamp)
-		require.Equal(t, t1.UnixNano(), txInfo.HeaderTimestamp.UnixNano())
+		require.Nil(t, txInfo.Inclusion.BlockHash)
+		pending, err := tx.UnverifiedTransactions()
+		require.NoError(t, err)
+		require.Equal(t, []chainhash.Hash{txHash}, pending)
 		require.Equal(t, 101, txInfo.Height)
 	})
 }

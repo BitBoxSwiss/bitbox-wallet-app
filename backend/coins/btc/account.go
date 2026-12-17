@@ -338,7 +338,11 @@ func (account *Account) Initialize() error {
 	account.SetOffline(account.coin.Blockchain().ConnectionError())
 	theHeaders := account.coin.Headers()
 	account.transactions = transactions.NewTransactions(
-		account.coin.Net(), account.db, theHeaders, account.Synchronizer,
+		account.coin.Net(), account.db, theHeaders, func() {
+			if account.Synced() {
+				account.Notify(observable.Event{Subject: string(accountsTypes.EventSyncDone), Action: action.Replace})
+			}
+		},
 		account.coin.Blockchain(), account.notifier, account.log)
 
 	for _, signingConfiguration := range signingConfigurations {
@@ -853,7 +857,14 @@ func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
 			if err != nil {
 				return struct{}{}, err
 			}
-			if txInfo == nil || txInfo.Height <= 0 || txInfo.Tx == nil {
+			if txInfo.Tx == nil {
+				continue
+			}
+			confirmation, err := txInfo.Confirmation(account.coin.Headers())
+			if err != nil {
+				return struct{}{}, err
+			}
+			if confirmation.Height <= 0 {
 				continue
 			}
 
@@ -875,13 +886,13 @@ func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
 				}
 				info := usedAddressesByID[addressID]
 
-				if txInfo.HeaderTimestamp != nil &&
-					(info.addr.LastUsed == nil || txInfo.HeaderTimestamp.After(*info.addr.LastUsed)) {
-					copyTimestamp := *txInfo.HeaderTimestamp
+				if confirmation.Timestamp != nil &&
+					(info.addr.LastUsed == nil || confirmation.Timestamp.After(*info.addr.LastUsed)) {
+					copyTimestamp := *confirmation.Timestamp
 					info.addr.LastUsed = &copyTimestamp
 				}
-				if txInfo.Height > info.lastUsedHeight {
-					info.lastUsedHeight = txInfo.Height
+				if confirmation.Height > info.lastUsedHeight {
+					info.lastUsedHeight = confirmation.Height
 				}
 			}
 		}

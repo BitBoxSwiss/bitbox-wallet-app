@@ -12,12 +12,21 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+// Inclusion is present on transactions first indexed with SPV enforcement.
+// BlockHash binds either outcome to the header used to check the proof.
+type Inclusion struct {
+	Height    int             `json:"height,omitempty"`
+	BlockHash *chainhash.Hash `json:"blockHash,omitempty"`
+	Failed    bool            `json:"failed,omitempty"`
+}
+
 // DBTxInfo contains data stored for a wallet transaction.
 type DBTxInfo struct {
 	Tx               *wire.MsgTx     `json:"Tx"`
 	Height           int             `json:"Height"`
 	Addresses        map[string]bool `json:"addresses"`
-	Verified         *bool           `json:"Verified"`
+	Verified         *bool           `json:"Verified,omitempty"` // Historical verification result.
+	Inclusion        *Inclusion      `json:"inclusion,omitempty"`
 	HeaderTimestamp  *time.Time      `json:"ts"`
 	CreatedTimestamp *time.Time      `json:"created"`
 
@@ -56,9 +65,9 @@ type DBTxInterface interface {
 	// UnverifiedTransactions retrieves all stored transaction hashes of unverified transactions.
 	UnverifiedTransactions() ([]chainhash.Hash, error)
 
-	// MarkTxVerified marks a tx as verified. Stores timestamp of the header this tx appears in.
-	MarkTxVerified(txHash chainhash.Hash, headerTimestamp time.Time) error
-
+	// CheckedTransactions lists SPV records bound to a block for reorg reconciliation.
+	CheckedTransactions() ([]chainhash.Hash, error)
+	SetInclusion(chainhash.Hash, Inclusion) error
 	// PutInput stores a transaction input. It is referenced by the output it spends. The
 	// transaction hash of the transaction this input was found in is recorded. TODO: store slice of
 	// inputs along with the txhash they appear in. If there are more than one, a double spend is
