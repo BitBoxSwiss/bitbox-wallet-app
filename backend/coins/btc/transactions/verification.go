@@ -76,7 +76,7 @@ func (transactions *Transactions) verifyTransaction(txHash chainhash.Hash, heigh
 	if height <= 0 {
 		return
 	}
-	header, err := transactions.headers.VerifiedHeaderByHeight(height)
+	header, _, err := transactions.headers.VerifiedHeaderByHeight(height)
 	if err != nil {
 		// TODO
 		transactions.log.WithError(err).Error("VerifiedHeaderByHeight")
