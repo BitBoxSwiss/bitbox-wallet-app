@@ -827,6 +827,37 @@ func (account *Account) lookupAddressByID(
 	return nil, ""
 }
 
+// HasSPVFailures reports rejected proofs that still refer to the current chain.
+func (account *Account) HasSPVFailures() (bool, error) {
+	defer account.initializedLock.RLock()()
+	if !account.initialized || account.closed {
+		return false, nil
+	}
+	return transactions.DBView(account.db, func(db transactions.DBTxInterface) (bool, error) {
+		hashes, err := db.UnverifiedTransactions()
+		if err != nil {
+			return false, err
+		}
+		for _, hash := range hashes {
+			info, err := db.TxInfo(hash)
+			if err != nil {
+				return false, err
+			}
+			if info.Inclusion == nil || !info.Inclusion.Failed {
+				continue
+			}
+			conf, err := info.Confirmation(account.coin.Headers())
+			if err != nil {
+				return false, err
+			}
+			if conf.Status == accounts.SPVFailed {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
 // GetUsedAddresses returns all used wallet addresses from confirmed transaction history.
 // Returns addresses sorted by most recently used first.
 func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {

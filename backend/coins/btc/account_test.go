@@ -384,6 +384,42 @@ func putWalletTransaction(
 	require.NoError(t, err)
 }
 
+// A warning survives correction of one rejected proof while another rejection is active.
+// Withdrawing the remaining claim removes the last failure.
+func TestHasSPVFailures(t *testing.T) {
+	account := mockUnifiedAccount(t)
+	a := txWithOutputs(wire.NewTxOut(1, []byte{1}))
+	b := txWithOutputs(wire.NewTxOut(2, []byte{2}))
+	putWalletTransaction(t, account, a, 98, nil)
+	putWalletTransaction(t, account, b, 99, nil)
+	assertWarning := func(want bool) {
+		t.Helper()
+		got, err := account.HasSPVFailures()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	setFailed := func(tx *wire.MsgTx, failed bool) {
+		t.Helper()
+		require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+			info, err := db.TxInfo(tx.TxHash())
+			if err != nil {
+				return err
+			}
+			return db.SetInclusion(tx.TxHash(), transactions.Inclusion{BlockHash: info.Inclusion.BlockHash, Failed: failed})
+		}))
+	}
+	assertWarning(false)
+	setFailed(a, true)
+	setFailed(b, true)
+	assertWarning(true)
+	setFailed(a, false)
+	assertWarning(true)
+	require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+		return db.PutTx(b.TxHash(), b, 0, nil)
+	}))
+	assertWarning(false)
+}
+
 // A confirmed transaction only attributes use to scripts it actually touches. Pending
 // payments and an unrelated address listed by the server do not become used addresses.
 func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
