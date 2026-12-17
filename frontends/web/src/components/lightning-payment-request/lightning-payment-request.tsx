@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'wouter';
-import { getLightningURI, getParsePaymentInput, postClearLightningURI, subscribeLightningURI, type TPaymentInput } from '@/api/lightning';
+import { getLightningURI, getParsePaymentInput, postClearLightningURI, subscribeLightningURI, type TLightningURI, type TPaymentInput } from '@/api/lightning';
 import { toLightningErrorMessage } from '@/api/lightning-errors';
 import { useSync } from '@/hooks/api';
 import { UseDisableBackButton } from '@/hooks/backbutton';
@@ -21,10 +21,11 @@ import { View, ViewButtons, ViewContent, ViewHeader } from '@/components/view/vi
 
 type TProps = {
   input: string;
+  lookupHost: string | undefined;
   onClose: () => void;
 };
 
-const PaymentRequest = ({ input, onClose }: TProps) => {
+const PaymentRequest = ({ input, lookupHost, onClose }: TProps) => {
   const { t } = useTranslation();
   const isMobile = useMediaQuery('(max-width: 768px)');
   const { isLightningReady, lightningAccount, lightningSDKStatus } = useLightning();
@@ -32,9 +33,10 @@ const PaymentRequest = ({ input, onClose }: TProps) => {
   const [error, setError] = useState<string>();
   const [isSending, setIsSending] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [awaitingLookupApproval, setAwaitingLookupApproval] = useState(Boolean(lookupHost));
 
   useEffect(() => {
-    if (!isLightningReady || paymentInput || error) {
+    if (!isLightningReady || awaitingLookupApproval || paymentInput || error) {
       return;
     }
     let cancelled = false;
@@ -50,7 +52,7 @@ const PaymentRequest = ({ input, onClose }: TProps) => {
     return () => {
       cancelled = true;
     };
-  }, [error, input, isLightningReady, paymentInput, t]);
+  }, [awaitingLookupApproval, error, input, isLightningReady, paymentInput, t]);
 
   const backToPaymentInput = useCallback((message?: string) => {
     setIsSending(false);
@@ -95,6 +97,16 @@ const PaymentRequest = ({ input, onClose }: TProps) => {
           </ViewContent>
           <ViewButtons><Button secondary onClick={onClose}>{t('dialog.cancel')}</Button></ViewButtons>
         </>
+      ) : isLightningReady && awaitingLookupApproval ? (
+        <>
+          <ViewContent>
+            <Message>{t('lightning.send.lookupPrompt')} <bdi dir="ltr">{lookupHost}</bdi></Message>
+          </ViewContent>
+          <ViewButtons>
+            <Button primary onClick={() => setAwaitingLookupApproval(false)}>{t('button.continue')}</Button>
+            <Button secondary onClick={onClose}>{t('dialog.cancel')}</Button>
+          </ViewButtons>
+        </>
       ) : (
         <Spinner text={isLightningReady ? t('loading') : t('lightning.initializing')} />
       )}
@@ -110,7 +122,7 @@ export const LightningPaymentRequest = () => {
     available ? subscribeLightningURI : null,
     value => value.revision,
   );
-  const [activeInput, setActiveInput] = useState<string | null>(null);
+  const [activeRequest, setActiveRequest] = useState<TLightningURI | null>(null);
   const handledRevision = useRef(0);
   const [pathname] = useLocation();
   // Keep existing transaction and setup screens usable until the user leaves them.
@@ -121,23 +133,23 @@ export const LightningPaymentRequest = () => {
   );
 
   useEffect(() => {
-    if (activeInput !== null || busy || !request || request.input === null || request.revision <= handledRevision.current) {
+    if (activeRequest !== null || busy || !request || request.input === null || request.revision <= handledRevision.current) {
       return;
     }
     handledRevision.current = request.revision;
-    setActiveInput(request.input);
+    setActiveRequest(request);
     postClearLightningURI(request.revision).catch(console.error);
-  }, [activeInput, busy, request]);
+  }, [activeRequest, busy, request]);
 
-  const dismiss = useCallback(() => setActiveInput(null), []);
+  const dismiss = useCallback(() => setActiveRequest(null), []);
 
-  if (activeInput === null) {
+  if (activeRequest === null || activeRequest.input === null) {
     return null;
   }
   return (
     <View fullscreen scrollableContent withMobileSafetyMargin width="720px">
       <LightningTestnetGuard active onCancel={dismiss}>
-        <PaymentRequest input={activeInput} onClose={dismiss} />
+        <PaymentRequest key={activeRequest.revision} input={activeRequest.input} lookupHost={activeRequest.lookupHost} onClose={dismiss} />
       </LightningTestnetGuard>
     </View>
   );

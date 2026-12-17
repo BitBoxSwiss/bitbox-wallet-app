@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSaveContactLookup checks new or changed addresses and preserves contacts after an empty JSON 404 response.
+// New or changed recipients are checked; invalid syntax and unchanged identities never reach the provider.
 func TestSaveContactLookup(t *testing.T) {
 	lightning := newTestLightning(t, nil)
 	var lookedUp []string
@@ -31,7 +31,7 @@ func TestSaveContactLookup(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	contact, err := lightning.SaveContact(Contact{Name: "Nora", Address: " Nora@EXAMPLE.COM "})
+	contact, err := lightning.SaveContact(Contact{Name: "Nora", Address: " ₿Nora@EXAMPLE.COM "})
 	require.NoError(t, err)
 	require.Equal(t, []string{"https://example.com/.well-known/lnurlp/nora"}, lookedUp)
 	require.Equal(t, "Nora@example.com", contact.Address)
@@ -41,6 +41,8 @@ func TestSaveContactLookup(t *testing.T) {
 	_, err = lightning.SaveContact(Contact{Address: contact.Address})
 	require.ErrorIs(t, err, ErrContactDuplicate)
 	_, err = lightning.SaveContact(Contact{Address: "invalid"})
+	require.ErrorIs(t, err, ErrContactInvalidAddress)
+	_, err = lightning.SaveContact(Contact{Address: "nora@example.com/other"})
 	require.ErrorIs(t, err, ErrContactInvalidAddress)
 	_, err = lightning.SaveContact(Contact{ID: "missing-contact", Address: "other@example.com"})
 	require.ErrorIs(t, err, ErrContactNotFound)
@@ -169,6 +171,27 @@ func TestContactAddressValidation(t *testing.T) {
 	}
 	_, err := store.Save(Contact{Address: "nora.smith+wallet@example.com"})
 	require.NoError(t, err)
+}
+
+// A stored Unicode or prefixed address matches the payment identity without another provider lookup.
+func TestLegacyContactIdentity(t *testing.T) {
+	l := newTestLightning(t, nil)
+	c := Contact{ID: "legacy", Address: "₿Alice@bücher.example"}
+	require.NoError(t, l.contacts.file.WriteJSON([]Contact{c}))
+	l.httpClient.Transport = contactAddressTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unchanged recipient must not be looked up")
+		return nil, nil
+	})
+	const canonical = "alice@xn--bcher-kva.example"
+	list, err := l.contacts.List(canonical)
+	require.NoError(t, err)
+	require.Equal(t, &c.ID, list.MatchingContactID)
+	_, err = l.SaveContact(Contact{Address: canonical})
+	require.ErrorIs(t, err, ErrContactDuplicate)
+	c.Name = "Alice"
+	saved, err := l.SaveContact(c)
+	require.NoError(t, err)
+	require.Equal(t, "Alice@xn--bcher-kva.example", saved.Address)
 }
 
 func TestContactsOptionalAndDuplicateNames(t *testing.T) {

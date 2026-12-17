@@ -67,7 +67,7 @@ export const LNURLPayReviewStep = ({
                   {sendError}
                 </Status>
                 <CustomPaymentAmount
-                  key={lnurlPay.input}
+                  key={lnurlPay.reviewID}
                   minAmountSat={lnurlPay.minAmountSat}
                   maxAmountSat={lnurlPay.maxAmountSat}
                   sendAll={sendAll}
