@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
@@ -146,13 +147,13 @@ func (tx *Tx) PutTx(txHash chainhash.Hash, msgTx *wire.MsgTx, height int, header
 			info.Inclusion = &transactions.Inclusion{}
 		}
 		checked = managed && info.Inclusion.BlockHash != nil
-		pending = managed && height > 0 && (info.Inclusion.BlockHash == nil || info.Inclusion.Failed)
+		pending = info.AwaitingBroadcast || managed && height > 0 && (info.Inclusion.BlockHash == nil || info.Inclusion.Failed)
 		info.Tx, info.Height = msgTx, height
 		if !managed && headerTimestamp != nil {
 			info.HeaderTimestamp = headerTimestamp
 		}
 	})
-	if err != nil || !managed {
+	if err != nil || !managed && !pending {
 		return err
 	}
 	if err := tx.index(bucketUnverifiedTransactionsKey, txHash, pending); err != nil {
@@ -254,46 +255,93 @@ func (tx *Tx) SetInclusion(hash chainhash.Hash, result transactions.Inclusion) e
 		result.Height = info.Height
 	}
 	info.Inclusion = &result
+	if result.BlockHash != nil && !result.Failed {
+		info.AwaitingBroadcast = false
+	}
 	if err := writeJSON(tx.tx.Bucket([]byte(bucketTransactionsKey)), hash[:], info); err != nil {
 		return err
 	}
 	if err := tx.index(bucketChecked, hash, result.BlockHash != nil); err != nil {
 		return err
 	}
-	return tx.index(bucketUnverifiedTransactionsKey, hash, info.Height > 0 && (result.BlockHash == nil || result.Failed))
+	return tx.index(bucketUnverifiedTransactionsKey, hash, info.AwaitingBroadcast || info.Height > 0 && (result.BlockHash == nil || result.Failed))
 }
 
-// PutInput implements transactions.DBTxInterface.
-func (tx *Tx) PutInput(outPoint wire.OutPoint, txHash chainhash.Hash) error {
-	bucketInputs, err := tx.tx.CreateBucketIfNotExists([]byte(bucketInputsKey))
-	if err != nil {
-		return errp.WithStack(err)
+// SetLocalChange records the finalized wallet proposal's change index.
+func (tx *Tx) SetLocalChange(hash chainhash.Hash, index int) error {
+	if err := tx.modifyTx(hash[:], func(info *transactions.DBTxInfo) {
+		info.LocalChange = &index
+		info.AwaitingBroadcast = true
+	}); err != nil {
+		return err
 	}
-	return bucketInputs.Put([]byte(outPoint.String()), txHash[:])
+	return tx.index(bucketUnverifiedTransactionsKey, hash, true)
 }
 
-// Input implements transactions.DBTxInterface.
-func (tx *Tx) Input(outPoint wire.OutPoint) (*chainhash.Hash, error) {
-	bucketInputs := tx.tx.Bucket([]byte(bucketInputsKey))
-	if bucketInputs == nil {
+// MarkBroadcast clears the submission marker while preserving any outstanding proof request.
+func (tx *Tx) MarkBroadcast(hash chainhash.Hash) error {
+	info, err := tx.TxInfo(hash)
+	if err != nil || !info.AwaitingBroadcast {
+		return err
+	}
+	info.AwaitingBroadcast = false
+	if err := writeJSON(tx.tx.Bucket([]byte(bucketTransactionsKey)), hash[:], info); err != nil {
+		return err
+	}
+	pending := info.Height > 0 && info.Inclusion != nil && (info.Inclusion.BlockHash == nil || info.Inclusion.Failed)
+	return tx.index(bucketUnverifiedTransactionsKey, hash, pending)
+}
+
+// Spenders reads packed transaction IDs. A single ID is also the historical input format.
+func (tx *Tx) Spenders(outPoint wire.OutPoint) ([]chainhash.Hash, error) {
+	bucket := tx.tx.Bucket([]byte(bucketInputsKey))
+	if bucket == nil {
 		return nil, nil
 	}
-	if value := bucketInputs.Get([]byte(outPoint.String())); value != nil {
-		return chainhash.NewHash(value)
+	data := bucket.Get([]byte(outPoint.String()))
+	if len(data)%chainhash.HashSize != 0 {
+		return nil, errp.New("invalid spender index")
 	}
-	return nil, nil
+	var result []chainhash.Hash
+	for len(data) > 0 {
+		result = append(result, chainhash.Hash(data[:chainhash.HashSize]))
+		data = data[chainhash.HashSize:]
+	}
+	return result, nil
 }
 
-// DeleteInput implements transactions.DBTxInterface.
-func (tx *Tx) DeleteInput(outPoint wire.OutPoint) error {
-	bucketInputs, err := tx.tx.CreateBucketIfNotExists([]byte(bucketInputsKey))
+func (tx *Tx) writeSpenders(op wire.OutPoint, spenders []chainhash.Hash) error {
+	b, err := tx.tx.CreateBucketIfNotExists([]byte(bucketInputsKey))
 	if err != nil {
-		return errp.WithStack(err)
+		return err
 	}
-	if err := bucketInputs.Delete([]byte(outPoint.String())); err != nil {
-		return errp.WithStack(err)
+	key := []byte(op.String())
+	if len(spenders) == 0 {
+		return b.Delete(key)
 	}
-	return nil
+	var data []byte
+	for _, hash := range spenders {
+		data = append(data, hash[:]...)
+	}
+	return b.Put(key, data)
+}
+
+// PutInput reserves an output for each observed spender.
+func (tx *Tx) PutInput(op wire.OutPoint, hash chainhash.Hash) error {
+	spenders, err := tx.Spenders(op)
+	if err != nil || slices.Contains(spenders, hash) {
+		return err
+	}
+	return tx.writeSpenders(op, append(spenders, hash))
+}
+
+// DeleteInput releases only the named spender's reservation.
+func (tx *Tx) DeleteInput(op wire.OutPoint, hash chainhash.Hash) error {
+	spenders, err := tx.Spenders(op)
+	if err != nil {
+		return err
+	}
+	return tx.writeSpenders(op, slices.DeleteFunc(spenders, func(h chainhash.Hash) bool { return h == hash }))
 }
 
 // PutOutput implements transactions.DBTxInterface.

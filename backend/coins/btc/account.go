@@ -868,7 +868,11 @@ func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
 				continue
 			}
 
-			for scriptHashHex := range txInfo.Addresses {
+			scripts, err := txInfo.AddressScripts(dbTx)
+			if err != nil {
+				return struct{}{}, err
+			}
+			for scriptHashHex := range scripts {
 				addressID := addresses.AddressID(scriptHashHex)
 				addr, addressType := account.lookupAddressByID(addressID)
 				if addr == nil {

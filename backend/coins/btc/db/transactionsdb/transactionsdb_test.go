@@ -323,12 +323,12 @@ func TestInput(t *testing.T) {
 		})
 
 		// does not exist yet
-		input, err := tx.Input(outpoint1)
+		input, err := tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 
 		// no-op, does not exist yet
-		require.NoError(t, tx.DeleteInput(outpoint1))
+		require.NoError(t, tx.DeleteInput(outpoint1, txhash1))
 
 		require.NoError(t, tx.PutInput(outpoint1, txhash1))
 		require.NoError(t, tx.PutInput(outpoint2, txhash2))
@@ -343,16 +343,16 @@ func TestInput(t *testing.T) {
 			hex.EncodeToString(getRawValue(tx, "inputs", []byte("6666666666666666666666666666666666666666666666666666666666666666:32"))),
 		)
 
-		input, err = tx.Input(outpoint1)
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
-		require.Equal(t, &txhash1, input)
+		require.Equal(t, []chainhash.Hash{txhash1}, input)
 
-		input, err = tx.Input(outpoint2)
+		input, err = tx.Spenders(outpoint2)
 		require.NoError(t, err)
-		require.Equal(t, &txhash2, input)
+		require.Equal(t, []chainhash.Hash{txhash2}, input)
 
-		require.NoError(t, tx.DeleteInput(outpoint1))
-		input, err = tx.Input(outpoint1)
+		require.NoError(t, tx.DeleteInput(outpoint1, txhash1))
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 	})
@@ -360,24 +360,24 @@ func TestInput(t *testing.T) {
 
 func TestInputQuick(t *testing.T) {
 	testTx(func(tx *Tx) {
-		allOutpoints := []wire.OutPoint{}
+		allOutpoints := map[wire.OutPoint]chainhash.Hash{}
 		f := func(outPoint wire.OutPoint, expectedTxHash chainhash.Hash) bool {
 			if err := tx.PutInput(outPoint, expectedTxHash); err != nil {
 				return false
 			}
-			allOutpoints = append(allOutpoints, outPoint)
-			txHash, err := tx.Input(outPoint)
+			allOutpoints[outPoint] = expectedTxHash
+			txHash, err := tx.Spenders(outPoint)
 			if err != nil {
 				return false
 			}
-			return reflect.DeepEqual(&expectedTxHash, txHash)
+			return reflect.DeepEqual([]chainhash.Hash{expectedTxHash}, txHash)
 		}
 		require.NoError(t, quick.Check(f, nil))
 
-		for _, outPoint := range allOutpoints {
+		for outPoint, spender := range allOutpoints {
 			t.Run("", func(t *testing.T) {
-				require.NoError(t, tx.DeleteInput(outPoint))
-				txHash, err := tx.Input(outPoint)
+				require.NoError(t, tx.DeleteInput(outPoint, spender))
+				txHash, err := tx.Spenders(outPoint)
 				require.NoError(t, err)
 				require.Nil(t, txHash)
 			})

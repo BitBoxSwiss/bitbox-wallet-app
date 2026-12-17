@@ -63,6 +63,8 @@ type Interface interface {
 	// ourselves.
 	SpendableOutputs() (map[wire.OutPoint]*SpendableOutput, error)
 
+	SubmitSigned(tx *wire.MsgTx, change int, owned []uint32) error
+
 	// Transactions returns an ordered list of transactions.
 	Transactions(isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error)
 
@@ -79,7 +81,8 @@ type Transactions struct {
 	db      DBInterface
 	headers headers.Interface
 
-	inFlight sync.Map
+	inFlight    sync.Map
+	broadcastMu sync.Mutex
 
 	unsubscribeHeadersEvent func()
 
@@ -119,7 +122,7 @@ func NewTransactions(
 		headerTimestampCache: map[int]*time.Time{},
 	}
 	transactions.unsubscribeHeadersEvent = headers.SubscribeEvent(transactions.onHeadersEvent)
-	go transactions.verifyTransactions(true)
+	go transactions.verifyTransactions(true, true)
 	return transactions
 }
 
@@ -239,15 +242,6 @@ func (transactions *Transactions) processInputsAndOutputsForAddress(
 		// multiple times for different addresses, we index all inputs, even those that didn't
 		// originate from our wallet. At this stage we don't know if it is one of our own inputs,
 		// since the output that it spends might be indexed later.
-		txInTxHash, err := dbTx.Input(txIn.PreviousOutPoint)
-		if err != nil {
-			return errp.WithMessage(err, "failed to retrieve input from previous outpoint")
-		}
-		if txInTxHash != nil && *txInTxHash != txHash {
-			transactions.log.WithFields(logrus.Fields{"txIn.PreviousOutPoint": txIn.PreviousOutPoint,
-				"txInTxHash": txInTxHash, "txHash": txHash}).
-				Warning("Double spend detected")
-		}
 		if err := dbTx.PutInput(txIn.PreviousOutPoint, txHash); err != nil {
 			return errp.WithMessage(err, "failed to store the transaction input")
 		}
@@ -285,54 +279,16 @@ func (transactions *Transactions) allInputsOurs(dbTx DBTxInterface, transaction 
 // include all unspent outputs of confirmed transactions, and unconfirmed outputs that we created
 // ourselves.
 func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*SpendableOutput, error) {
-	return DBView(transactions.db, func(dbTx DBTxInterface) (map[wire.OutPoint]*SpendableOutput, error) {
-		outputs, err := dbTx.Outputs()
-		if err != nil {
-			return nil, err
-		}
-		result := map[wire.OutPoint]*SpendableOutput{}
-		for outPoint, txOut := range outputs {
-			spent, err := transactions.isInputSpent(dbTx, outPoint)
-			if err != nil {
-				return nil, err
-			}
-			if !spent {
-				txInfo, err := dbTx.TxInfo(outPoint.Hash)
-				if err != nil {
-					return nil, err
-				}
-				confirmation, err := txInfo.Confirmation(transactions.headers)
-				if err != nil {
-					return nil, err
-				}
-				confirmed := confirmation.Height > 0
-
-				spendable := confirmed
-				if !spendable {
-					allInputsOurs, err := transactions.allInputsOurs(dbTx, txInfo.Tx)
-					if err != nil {
-						return nil, err
-					}
-					spendable = allInputsOurs
-				}
-				if spendable {
-					result[outPoint] = &SpendableOutput{
-						TxOut:           txOut,
-						HeaderTimestamp: confirmation.Timestamp,
-					}
-				}
-			}
-		}
-		return result, nil
-	})
+	available, _, err := transactions.walletOutputs()
+	return available, err
 }
 
 func (transactions *Transactions) isInputSpent(dbTx DBTxInterface, outPoint wire.OutPoint) (bool, error) {
-	input, err := dbTx.Input(outPoint)
+	spenders, err := dbTx.Spenders(outPoint)
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to retrieve input for outPoint")
 	}
-	return input != nil, nil
+	return len(spenders) > 0, nil
 }
 
 // removeTxForAddress removes the address association for a transaction.
@@ -356,8 +312,8 @@ func (transactions *Transactions) removeTxForAddress(
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to remove address from tx")
 	}
-	if empty && txInfo.Inclusion != nil && txInfo.Inclusion.BlockHash != nil && !txInfo.Inclusion.Failed {
-		// Withdrawing a claim cannot undo an active inclusion proof.
+	if empty && (txInfo.LocalChange != nil || txInfo.Inclusion != nil && txInfo.Inclusion.BlockHash != nil && !txInfo.Inclusion.Failed) {
+		// Withdrawing a claim cannot undo a locally signed spend or an active inclusion proof.
 		return false, dbTx.PutTx(txHash, txInfo.Tx, 0, nil)
 	}
 	if empty {
@@ -365,7 +321,7 @@ func (transactions *Transactions) removeTxForAddress(
 
 		for _, txIn := range txInfo.Tx.TxIn {
 			transactions.log.Debug("Deleting transaction iput")
-			if err := dbTx.DeleteInput(txIn.PreviousOutPoint); err != nil {
+			if err := dbTx.DeleteInput(txIn.PreviousOutPoint, txHash); err != nil {
 				return false, errp.WithMessage(err, "failed to delete input")
 			}
 		}
@@ -540,46 +496,15 @@ func (transactions *Transactions) getTransactionCached(
 
 // Balance computes the confirmed and unconfirmed balance of the account.
 func (transactions *Transactions) Balance() (*accounts.Balance, error) {
-	return DBView(transactions.db, func(dbTx DBTxInterface) (*accounts.Balance, error) {
-		outputs, err := dbTx.Outputs()
-		if err != nil {
-			return nil, err
-		}
-		var available, incoming int64
-		for outPoint, txOut := range outputs {
-			// What is spent can not be available nor incoming.
-			spent, err := transactions.isInputSpent(dbTx, outPoint)
-			if err != nil {
-				return nil, err
-			}
-			if spent {
-				continue
-			}
-			txInfo, err := dbTx.TxInfo(outPoint.Hash)
-			if err != nil {
-				return nil, err
-			}
-			confirmation, err := txInfo.Confirmation(transactions.headers)
-			if err != nil {
-				return nil, err
-			}
-			confirmed := confirmation.Height > 0
-			availableOutput := confirmed
-			if !availableOutput {
-				allInputsOurs, err := transactions.allInputsOurs(dbTx, txInfo.Tx)
-				if err != nil {
-					return nil, err
-				}
-				availableOutput = allInputsOurs
-			}
-			if availableOutput {
-				available += txOut.Value
-			} else {
-				incoming += txOut.Value
-			}
-		}
-		return accounts.NewBalance(coin.NewAmountFromInt64(available), coin.NewAmountFromInt64(incoming)), nil
-	})
+	spendable, incoming, err := transactions.walletOutputs()
+	if err != nil {
+		return nil, err
+	}
+	var available int64
+	for _, output := range spendable {
+		available += output.TxOut.Value
+	}
+	return accounts.NewBalance(coin.NewAmountFromInt64(available), coin.NewAmountFromInt64(incoming)), nil
 }
 
 func (transactions *Transactions) outputToAddress(pkScript []byte) string {

@@ -61,12 +61,12 @@ func (transactions *Transactions) onHeadersEvent(event headers.Event) {
 		}
 	}
 	transactions.onChange()
-	transactions.verifyTransactions(event == headers.EventReorg)
+	transactions.verifyTransactions(event == headers.EventReorg, event == headers.EventNewTip)
 }
 
 // On startup or a fork, revisit block-bound proofs as well as pending claims.
-func (transactions *Transactions) verifyTransactions(checkBindings bool) {
-	var stale []chainhash.Hash
+func (transactions *Transactions) verifyTransactions(checkBindings, retryBroadcast bool) {
+	var stale, broadcasts []chainhash.Hash
 	claims, err := DBView(transactions.db, func(db DBTxInterface) (map[chainhash.Hash]int, error) {
 		hashes, err := db.UnverifiedTransactions()
 		if err != nil {
@@ -84,6 +84,9 @@ func (transactions *Transactions) verifyTransactions(checkBindings bool) {
 			info, err := db.TxInfo(hash)
 			if err != nil {
 				return nil, err
+			}
+			if retryBroadcast && info.AwaitingBroadcast {
+				broadcasts = append(broadcasts, hash)
 			}
 			if info.Inclusion == nil || info.Tx == nil {
 				continue
@@ -106,6 +109,9 @@ func (transactions *Transactions) verifyTransactions(checkBindings bool) {
 			transactions.log.WithError(err).Error("loading pending proofs")
 		}
 		return
+	}
+	if len(broadcasts) > 0 {
+		go transactions.retryBroadcasts(broadcasts)
 	}
 	if len(stale) > 0 {
 		err := DBUpdate(transactions.db, func(db DBTxInterface) error {

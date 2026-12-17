@@ -188,6 +188,21 @@ func TestBaseAccount(t *testing.T) {
 	fee := coin.NewAmountFromInt64(101)
 	timestamp := time.Date(2020, 2, 30, 16, 44, 20, 0, time.UTC)
 
+	// The CSV labels rows as settled payments. Include proved and historical BTC
+	// transactions, and omit new payments until their proofs are accepted.
+	t.Run("SPV transaction export", func(t *testing.T) {
+		row := &TransactionData{
+			Type: TxTypeReceive, TxID: "payment",
+			Addresses: []AddressAndAmount{{Address: "address", Amount: coin.NewAmountFromInt64(123)}},
+		}
+		for _, status := range []SPVStatus{SPVUnconfirmed, SPVAwaiting, SPVFailed} {
+			row.SPVStatus = status
+			require.Equal(t, header, export(account, []*TransactionData{row}))
+		}
+		row.SPVStatus = SPVVerified
+		require.Contains(t, export(account, []*TransactionData{row}), "address,payment")
+	})
+
 	t.Run("exportCSV with BTC", func(t *testing.T) {
 
 		require.Equal(t, header, export(account, nil))

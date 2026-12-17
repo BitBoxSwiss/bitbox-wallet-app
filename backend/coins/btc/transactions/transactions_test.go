@@ -314,6 +314,8 @@ func (s *transactionsSuite) TestSpendableOutputs() {
 	tx22Spend := newTx(tx22.TxHash(), 0, address2, 4000)
 	signTestInput(s.T(), tx22Spend, 0, address2, tx22)
 	s.blockchainMock.RegisterTxs(tx22Spend)
+	s.blockchainMock.On("TransactionBroadcast", tx22Spend).Return(nil).Once()
+	s.Require().NoError(s.transactions.SubmitSigned(tx22Spend, 0, []uint32{0}))
 	s.updateAddressHistory(address2, []*blockchainpkg.TxInfo{
 		{TXHash: blockchainpkg.TXHash(tx21.TxHash()), Height: 0},
 		{TXHash: blockchainpkg.TXHash(tx22.TxHash()), Height: 10},
@@ -383,7 +385,7 @@ func (s *transactionsSuite) TestBalance() {
 	s.Require().NoError(err)
 	s.Require().Equal(newBalance(0, expectedAmount2), balance)
 	// Spend the unconfirmed incoming tx to an internal address, unconfirmed (can't confirm until
-	// the first one is). The funds are still available as we own the unconfirmed output.
+	// the first one is). A history-only spend of unverified funds stays incoming.
 	s.updateAddressHistory(address1, []*blockchainpkg.TxInfo{
 		{TXHash: blockchainpkg.TXHash(tx1.TxHash()), Height: 10},
 		{TXHash: blockchainpkg.TXHash(tx2.TxHash()), Height: 0},
@@ -392,7 +394,7 @@ func (s *transactionsSuite) TestBalance() {
 	})
 	balance, err = s.transactions.Balance()
 	s.Require().NoError(err)
-	s.Require().Equal(newBalance(expectedAmount2, 0), balance)
+	s.Require().Equal(newBalance(0, expectedAmount2), balance)
 }
 
 // An active proof keeps a spend indexed when the server omits it from every address history.

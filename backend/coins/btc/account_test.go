@@ -384,6 +384,8 @@ func putWalletTransaction(
 	require.NoError(t, err)
 }
 
+// A confirmed transaction only attributes use to scripts it actually touches. Pending
+// payments and an unrelated address listed by the server do not become used addresses.
 func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
 	account := mockUnifiedAccount(t)
 
@@ -406,6 +408,7 @@ func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
 		100,
 		&confirmedAt,
 		firstScriptAddress.PubkeyScriptHashHex(),
+		secondScriptAddress.PubkeyScriptHashHex(),
 	)
 
 	putWalletTransaction(

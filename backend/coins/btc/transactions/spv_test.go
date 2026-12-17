@@ -149,13 +149,36 @@ func TestSPVUpgradeAndRecovery(t *testing.T) {
 	balance, err := wallet.Balance()
 	require.NoError(t, err)
 	require.Equal(t, newBalance(1000, 500), balance)
+	// Legacy funding qualifies for immediate locally signed change, including after restart.
+	unverifiedSpend := newTx(hash, 0, address, 300)
+	signTestInput(t, unverifiedSpend, 0, address, payment)
+	require.ErrorContains(t, wallet.SubmitSigned(unverifiedSpend, 0, []uint32{0}), "no longer spendable")
+	signed := newTx(old.TxHash(), 0, address, 900)
+	signTestInput(t, signed, 0, address, old)
+	broadcasts := make(chan *wire.MsgTx, 2)
+	b.MockTransactionBroadcast = func(tx *wire.MsgTx) error {
+		broadcasts <- tx
+		return errors.New("connection lost")
+	}
+	require.ErrorContains(t, wallet.SubmitSigned(signed, 0, []uint32{0}), "saved for broadcast retry")
+	require.Equal(t, signed, <-broadcasts)
+	balance, err = wallet.Balance()
+	require.NoError(t, err)
+	require.Equal(t, newBalance(900, 500), balance)
 	closeFirst()
 	mu.Lock()
 	proof = &blockchain.GetMerkleResult{BlockHeight: 10, Pos: 1, Merkle: []blockchain.TXHash{{}}}
 	proofErr = nil
 	mu.Unlock()
+	b.MockTransactionBroadcast = func(tx *wire.MsgTx) error { broadcasts <- tx; return nil }
 	wallet, closeSecond := openSPVWallet(t, path, c, b)
 	defer closeSecond()
+	select {
+	case retry := <-broadcasts:
+		require.Equal(t, signed.WitnessHash(), retry.WitnessHash())
+	case <-time.After(time.Second):
+		t.Fatal("restart did not retry the signed transaction")
+	}
 	require.Eventually(t, func() bool {
 		list, err := wallet.Transactions(func(blockchain.ScriptHashHex) bool { return false })
 		if err != nil {
@@ -171,6 +194,7 @@ func TestSPVUpgradeAndRecovery(t *testing.T) {
 	assertStatus(wallet, accounts.SPVFailed, 0)
 	outputs, err := wallet.SpendableOutputs()
 	require.NoError(t, err)
+	require.Contains(t, outputs, wire.OutPoint{Hash: signed.TxHash()})
 	require.NotContains(t, outputs, wire.OutPoint{Hash: hash})
 	mu.Lock()
 	proof = &blockchain.GetMerkleResult{BlockHeight: 10, Pos: 1, Merkle: []blockchain.TXHash{blockchain.TXHash(sibling)}}
