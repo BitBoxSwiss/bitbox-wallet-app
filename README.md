@@ -122,6 +122,28 @@ In a separate terminal, run `make servewallet-prodservers` (testnet) or
 
 Unlike `make webdev`, changes to the web code are not automatically detected and rebuilt.
 
+#### BitBox02 simulator tests
+
+On Linux amd64, build the BitBox02 multi simulator in the firmware repository.
+From the wallet app root, point the tests at the executable using an absolute path.
+
+```sh
+export SIMULATOR="$PWD/../bitbox02-firmware/test/simulator/target/release/simulator"
+go test -mod=vendor -tags=bitbox02_simulator ./backend/devices/bitbox02 -count=1 -run '^TestSimulator'
+```
+
+The tests start the simulator themselves. They use ports 15423 and 15424 and
+use simulator v2's [accept and reject actions](https://github.com/BitBoxSwiss/bitbox02-firmware/tree/master/test/simulator#client-actions)
+in tickless mode. The Go tests start with the unlocked test wallet. Playwright
+starts unseeded for wallet setup. Both drivers accept prompts by default.
+Call `rejectNext()` before an operation to cancel its next cancellable prompt,
+or `rejectNext("total_fee")` to cancel only at the fee confirmation.
+Simulator v1 always accepts prompts. Leave `SIMULATOR` unset to run the
+Go tests against all releases pinned in `backend/devices/bitbox02/testdata/simulators.json`.
+
+To use the same binary for the [Playwright tests](frontends/web/tests/README.md),
+run `SIMULATOR_PATH="$SIMULATOR" make webe2etest`.
+
 #### UI testing
 
 The frontend tests are run using [vitest](https://vitest.dev/) and [@testing-library/react](https://testing-library.com/).
