@@ -186,6 +186,7 @@ type BackendEnvironment struct {
 	NativeLocaleFunc                 func() string
 	NumberFormatFunc                 func() *backend.NumberFormat
 	GetSaveFilenameFunc              func(string) string
+	ExcludeFromBackupFunc            func(string)
 	SetDarkThemeFunc                 func(bool)
 	DetectDarkThemeFunc              func() bool
 	AuthFunc                         func()
@@ -251,6 +252,13 @@ func (env *BackendEnvironment) GetSaveFilename(suggestedFilename string) string 
 		return env.GetSaveFilenameFunc(suggestedFilename)
 	}
 	return ""
+}
+
+// ExcludeFromBackup implements backend.Environment.
+func (env *BackendEnvironment) ExcludeFromBackup(path string) {
+	if env.ExcludeFromBackupFunc != nil {
+		env.ExcludeFromBackupFunc(path)
+	}
 }
 
 // SetDarkTheme implements backend.Environment.

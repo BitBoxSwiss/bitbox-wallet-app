@@ -288,6 +288,9 @@ func escapeAppleScript(input string) string {
 	return strings.ReplaceAll(escaped, "\"", "\\\"")
 }
 
+// ExcludeFromBackup implements backend.Environment.
+func (webdevEnvironment) ExcludeFromBackup(string) {}
+
 // SetDarkTheme implements backend.Environment.
 func (webdevEnvironment) SetDarkTheme(isDark bool) {
 	// nothing to do here.

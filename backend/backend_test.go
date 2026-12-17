@@ -313,7 +313,9 @@ func TestIsWhitelistedSystemOpenURL(t *testing.T) {
 	}
 }
 
-type environment struct{}
+type environment struct {
+	excludeFromBackup func(string)
+}
 
 func (e environment) NotifyUser(msg string) {
 }
@@ -340,6 +342,12 @@ func (e environment) NumberFormat() *NumberFormat {
 
 func (e environment) GetSaveFilename(string) string {
 	return ""
+}
+
+func (e environment) ExcludeFromBackup(path string) {
+	if e.excludeFromBackup != nil {
+		e.excludeFromBackup(path)
+	}
 }
 
 func (e environment) SetDarkTheme(bool) {
@@ -459,6 +467,32 @@ func TestDevicesRegisteredReturnsSnapshot(t *testing.T) {
 	delete(devices, "device-id")
 
 	require.Contains(t, b.DevicesRegistered(), "device-id")
+}
+
+// On first launch and after a reset, exclude the cache before writing any files.
+// The Lightning paths only need to be excluded at startup.
+func TestBackupExclusions(t *testing.T) {
+	args := arguments.NewArguments(t.TempDir(), false, false, false, nil)
+	var excluded []string
+	b, err := NewBackend(args, environment{excludeFromBackup: func(path string) {
+		_, err := os.Stat(path)
+		require.NoError(t, err)
+		if path == args.CacheDirectoryPath() {
+			entries, err := os.ReadDir(path)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		}
+		excluded = append(excluded, path)
+	}})
+	require.NoError(t, err)
+	defer b.Close()
+	require.ElementsMatch(t, []string{
+		args.LightningConfigFilename(), args.LightningDirectoryPath(), args.CacheDirectoryPath(),
+	}, excluded)
+
+	excluded = nil
+	require.NoError(t, b.ClearCache())
+	require.Equal(t, []string{args.CacheDirectoryPath()}, excluded)
 }
 
 func TestClearCachePreservesUserData(t *testing.T) {

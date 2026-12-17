@@ -69,6 +69,8 @@ func (e environment) GetSaveFilename(string) string {
 	return ""
 }
 
+func (e environment) ExcludeFromBackup(string) {}
+
 func (e environment) SetDarkTheme(bool) {
 	// nothing to do here.
 }

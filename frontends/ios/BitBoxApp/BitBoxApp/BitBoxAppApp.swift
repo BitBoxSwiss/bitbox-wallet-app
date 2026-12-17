@@ -36,6 +36,16 @@ class GoEnvironment: NSObject, MobileserverGoEnvironmentInterfaceProtocol, UIDoc
         return fileURL.path
     }
 
+    func excludeFromBackup(_ path: String?) {
+        guard let path else { return }
+        let url = URL(fileURLWithPath: path)
+        do {
+            try (url as NSURL).setResourceValue(true, forKey: URLResourceKey.isExcludedFromBackupKey)
+        } catch {
+            print("Could not exclude \(url.lastPathComponent) from backup: \(error)")
+        }
+    }
+
     func auth() {
         DispatchQueue.main.async {
             AppPrivacyScreen.shared.authenticationStarted()
@@ -472,23 +482,6 @@ struct BitBoxAppApp: App {
         let testnet = false;
         #endif
         MobileserverServe(appSupportDirectory.path, testnet, goEnvironment, goAPI)
-        // Re-apply this on every backend start, as these paths may be created
-        // or replaced by the backend after a previous backup exclusion.
-        excludeBackendPathsFromBackup(in: appSupportDirectory)
-    }
-
-    private func excludeBackendPathsFromBackup(in appSupportDirectory: URL) {
-        excludeFromBackup(appSupportDirectory.appendingPathComponent("lightning.json"))
-        excludeFromBackup(appSupportDirectory.appendingPathComponent("lightning", isDirectory: true))
-        excludeFromBackup(appSupportDirectory.appendingPathComponent("cache", isDirectory: true))
-    }
-
-    private func excludeFromBackup(_ url: URL) {
-        do {
-            try (url as NSURL).setResourceValue(true, forKey: URLResourceKey.isExcludedFromBackupKey)
-        } catch {
-            print("Could not exclude \(url.lastPathComponent) from backup: \(error)")
-        }
     }
 }
 

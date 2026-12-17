@@ -207,6 +207,9 @@ type Environment interface {
 	// `suggestedFilename` is the proposed/default destination.
 	// The function should return the empty string if the user aborted the process.
 	GetSaveFilename(suggestedFilename string) string
+	// ExcludeFromBackup marks an existing file or directory as excluded from system backups
+	// on platforms that support per-item exclusions.
+	ExcludeFromBackup(path string)
 	// SetDarkTheme allows to handle theme setting change at environment level. Can be used e.g. to
 	// update status bar color on Mobile.
 	SetDarkTheme(bool)
@@ -322,6 +325,12 @@ func NewBackend(arguments *arguments.Arguments, environment Environment) (*Backe
 	if err != nil {
 		return nil, errp.WithStack(err)
 	}
+	// Reapply backup exclusions on every start because the backend may have
+	// created or replaced these paths since the last start.
+	environment.ExcludeFromBackup(arguments.LightningConfigFilename())
+	environment.ExcludeFromBackup(arguments.LightningDirectoryPath())
+	environment.ExcludeFromBackup(arguments.CacheDirectoryPath())
+
 	log.Infof("backend config: %+v", backendConfig.AppConfig().Backend)
 	log.Infof("frontend config: %+v", backendConfig.AppConfig().Frontend)
 	// Disable on iOS as it does not work there.
@@ -1327,6 +1336,9 @@ func (backend *Backend) ClearCache() error {
 	if err := os.MkdirAll(cacheDir, 0700); err != nil {
 		backend.log.WithError(err).Error("could not recreate cache directory")
 		errors = append(errors, err.Error())
+	} else {
+		// Replacing the directory drops its iOS backup exclusion.
+		backend.environment.ExcludeFromBackup(cacheDir)
 	}
 
 	outgoing, err := eth.NewOutgoingTransactions(cacheDir)

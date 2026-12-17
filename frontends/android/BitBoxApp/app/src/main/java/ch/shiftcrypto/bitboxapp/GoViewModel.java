@@ -170,6 +170,11 @@ public class GoViewModel extends AndroidViewModel {
         }
 
         @Override
+        public void excludeFromBackup(String path) {
+            // Android excludes these paths in backup_rules.xml and data_extraction_rules.xml.
+        }
+
+        @Override
         public void onAuthSettingChanged(boolean enabled) {
             authSetting.postValue(enabled);
         }

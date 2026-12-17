@@ -73,6 +73,7 @@ type GoEnvironmentInterface interface {
 	UsingMobileData() bool
 	NativeLocale() string
 	GetSaveFilename(string) string
+	ExcludeFromBackup(string)
 	SetDarkTheme(bool)
 	DetectDarkTheme() bool
 	Auth()
@@ -212,6 +213,7 @@ func Serve(dataDir string, testnet bool, environment GoEnvironmentInterface, goA
 			NativeLocaleFunc:                 environment.NativeLocale,
 			NumberFormatFunc:                 func() *backend.NumberFormat { return nil },
 			GetSaveFilenameFunc:              environment.GetSaveFilename,
+			ExcludeFromBackupFunc:            environment.ExcludeFromBackup,
 			SetDarkThemeFunc:                 environment.SetDarkTheme,
 			DetectDarkThemeFunc:              environment.DetectDarkTheme,
 			AuthFunc:                         environment.Auth,
