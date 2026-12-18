@@ -16,11 +16,11 @@
     }
   },
   "node": {
-    "version": "26.15.0",
-    "install": "Node.js 26.15.0 x64 with bundled npm 11.21.3",
-    "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-x64.msi",
+    "version": "26.15.1",
+    "install": "Node.js 26.15.1 x64 with bundled npm 11.21.3",
+    "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-x64.msi",
     "files": {
-      "node.exe": "0f5adbd4ce3862a1e2105a32f0eeef8343ce57292547ca2e41b2f82ffb86dc73",
+      "node.exe": "b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e",
       "node_modules/npm/bin/npm-cli.js": "3ce7cba6f5128dd5f54c98b6a5036b0f850496878cc2e21044b675fe3c594e3e",
       "node_modules/npm/package.json": "819f5de0cc756364ebad206ae2209530f3479516273dedd79fbf63cba1acde1a",
       "npm": "13372aa943f8eb32c9a8b6f946ed6a49118edd60051321953288b1f35611aefb",
