@@ -11,6 +11,8 @@ export const AppNavigation = () => {
   const [isMarketSelect] = useRoute('/market/select/:account?');
   const [, bitrefillParams] = useRoute('/market/bitrefill/spend/:account/:region?');
   const bitrefillAccount = bitrefillParams?.account;
+  const [, marketParams] = useRoute('/market/:vendor/:action/:account/:region?');
+  const { vendor, action, account: marketAccount } = marketParams ?? {};
 
   const {
     accounts,
@@ -22,6 +24,10 @@ export const AppNavigation = () => {
   } = useAppState();
 
   const prevDevices = usePrevious(devices);
+  const marketAccountConnected = (
+    marketAccount && accounts.some(account => account.code === marketAccount && account.keystore.connected)
+  );
+  const prevConnectedMarketAccount = usePrevious(marketAccountConnected ? marketAccount : undefined);
   const firstDevice = deviceIDs[0];
   const productName = firstDevice !== undefined && devices[firstDevice];
 
@@ -89,6 +95,17 @@ export const AppNavigation = () => {
       navigate('/account-summary?with-chart-animation=true', { replace: true });
       return;
     }
+    // Remembered accounts stay visible after unplugging, but their widgets require a connected device.
+    const isBitsuranceWidget = vendor === 'bitsurance' && action === 'widget';
+    if (
+      accounts.length && action && (isBitsuranceWidget || ['buy', 'sell', 'spend'].includes(action))
+      && marketAccount && prevConnectedMarketAccount === marketAccount && !marketAccountConnected
+    ) {
+      navigate(isBitsuranceWidget
+        ? `/market/bitsurance/${marketAccount}`
+        : `/market/select/${marketAccount}?tab=${action}`, { replace: true });
+      return;
+    }
     // Wait for the Lightning account before allowing marketplace routes without regular accounts.
     if (
       accounts.length === 0
@@ -112,7 +129,7 @@ export const AppNavigation = () => {
       return;
     }
 
-  }, [accounts, bitrefillAccount, firstDevice, hasDevices, hasLightningAccount, isMarketSelect, lightningAccount, navigate, productName]);
+  }, [accounts, action, bitrefillAccount, firstDevice, hasDevices, hasLightningAccount, isMarketSelect, lightningAccount, marketAccount, marketAccountConnected, navigate, prevConnectedMarketAccount, productName, vendor]);
 
   useEffect(() => {
     const oldDeviceIDList = Object.keys(prevDevices || {});
