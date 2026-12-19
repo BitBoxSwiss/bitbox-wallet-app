@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BitBoxSwiss/bitbox02-api-go/api/bootloader"
@@ -17,8 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Every bundled firmware must have the expected product, and the manifest must exactly match the
-// unsigned payload hashes sorted by filename, including formatting and completeness.
+// Every bundled signed firmware must have the expected product. The manifest must exactly match
+// the unsigned payload hashes and development bootloader upgrader hashes sorted by filename,
+// including formatting and completeness.
 func TestBundledFirmware(t *testing.T) {
 	manifest, err := os.ReadFile("assets/unsigned-firmware.sha256")
 	require.NoError(t, err)
@@ -51,6 +53,16 @@ func TestBundledFirmware(t *testing.T) {
 				checksums[filename] = sha256.Sum256(binary)
 			})
 		}
+	}
+	for product := range developmentUpgraders {
+		prefix := prefixes[product]
+		require.NotEmpty(t, prefix, "unknown product: %s", product)
+		filename := fmt.Sprintf("blupgrade-%s-development.fw-19ae298231.bin", strings.TrimPrefix(prefix, "firmware-"))
+		t.Run(filename, func(t *testing.T) {
+			binary, err := developmentUpgrader(product)
+			require.NoError(t, err)
+			checksums[filename] = sha256.Sum256(binary)
+		})
 	}
 	generatedManifest := ""
 	for _, filename := range slices.Sorted(maps.Keys(checksums)) {

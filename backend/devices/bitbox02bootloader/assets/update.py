@@ -3,7 +3,8 @@
 Update BitBox02 bundled firmware binaries in this folder.
 
 This replaces the 4 "current" bundled firmwares (BitBox02 + BitBox02 Nova, Multi + BTC-only)
-while keeping the fixed v9.17.1, v9.26.2 and v9.27.2 files intact.
+while keeping the fixed v9.17.1, v9.26.2 and v9.27.2 files and development bootloader
+upgraders intact.
 
 Expected input directory layout:
   firmware-bitbox02-btconly.v<version>.signed.bin
@@ -14,7 +15,8 @@ Expected input directory layout:
 The input files must be plain .bin files (not gzipped). The script writes:
   - the gzipped binaries (*.bin.gz)
   - unsigned-firmware.sha256, containing SHA256 hashes of the unsigned firmware
-    payloads (without the magic prefix or signature data), sorted by unsigned filename
+    payloads (without the magic prefix or signature data) and development bootloader
+    upgraders, sorted by unsigned filename
 """
 
 from __future__ import annotations
@@ -168,6 +170,11 @@ def main(argv: list[str]) -> int:
         variant = path.name.split(".v", 1)[0]
         unsigned_name = path.name.removesuffix(".gz").removesuffix(".signed.bin") + ".bin"
         checksums[unsigned_name] = _sha256_firmware_payload(path, variant=variant)
+    # Development bootloader upgraders are already unsigned: hash the entire decompressed binary.
+    for path in ASSETS_DIR.glob("blupgrade-*-development.*.bin.gz"):
+        checksums[path.name.removesuffix(".gz")] = hashlib.sha256(
+            gzip.decompress(path.read_bytes())
+        ).hexdigest()
     manifest = "".join(f"{checksums[name]}  {name}\n" for name in sorted(checksums))
     manifest_path = ASSETS_DIR / "unsigned-firmware.sha256"
 
