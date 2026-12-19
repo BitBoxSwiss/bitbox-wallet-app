@@ -79,10 +79,6 @@ type Transactions struct {
 	db      DBInterface
 	headers headers.Interface
 
-	// headersTipHeight is the current chain tip height, so we can compute the number of
-	// confirmations of a transaction.
-	headersTipHeight int
-
 	unsubscribeHeadersEvent func()
 
 	synchronizer *synchronizer.Synchronizer
@@ -112,8 +108,6 @@ func NewTransactions(
 		net:     net,
 		db:      db,
 		headers: headers,
-
-		headersTipHeight: headers.TipHeight(),
 
 		synchronizer: synchronizer,
 		blockchain:   blockchain,
@@ -664,8 +658,8 @@ func (transactions *Transactions) txInfo(
 
 	}
 	numConfirmations := 0
-	if txInfo.Height > 0 && transactions.headersTipHeight > 0 {
-		numConfirmations = transactions.headersTipHeight - txInfo.Height + 1
+	if tip := transactions.headers.TipHeight(); txInfo.Height > 0 && tip > 0 {
+		numConfirmations = tip - txInfo.Height + 1
 	}
 
 	const numConfirmationsComplete = 6

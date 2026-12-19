@@ -116,7 +116,7 @@ func (s *transactionsSuite) SetupTest() {
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 	s.headersMock = &headersMock.Interface{}
 	s.headersMock.On("SubscribeEvent", mock.AnythingOfType("func(headers.Event)")).Return(func() {})
-	s.headersMock.On("TipHeight").Return(15).Once()
+	s.headersMock.On("TipHeight").Return(15)
 	s.headersMock.On("HeaderByHeight", mock.Anything).Return((*wire.BlockHeader)(nil), nil)
 	s.notifierMock = &accountsMock.Notifier{}
 	s.transactions = transactions.NewTransactions(
