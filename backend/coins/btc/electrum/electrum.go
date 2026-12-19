@@ -162,7 +162,7 @@ func NewElectrumConnection(serverInfos []*config.ServerInfo, log *logrus.Entry, 
 				log.
 					WithField("server-version", c.ServerVersion().String()).
 					Infof("Successfully connected to backend %s", serverInfo.Server)
-				return &client{client: c}, nil
+				return newClient(c), nil
 			},
 		})
 	}

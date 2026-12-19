@@ -3,6 +3,7 @@
 package electrum
 
 import (
+	"context"
 	"sync"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
@@ -99,7 +100,7 @@ func (f *failoverClient) RelayFee() (btcutil.Amount, error) {
 
 func (f *failoverClient) ScriptHashGetHistory(scriptHashHex blockchain.ScriptHashHex) (blockchain.TxHistory, error) {
 	return failover.Call(f.failover, func(c *client) (blockchain.TxHistory, error) {
-		return c.ScriptHashGetHistory(scriptHashHex)
+		return c.ScriptHashGetHistory(context.Background(), scriptHashHex)
 	})
 }
 
@@ -112,19 +113,19 @@ func (f *failoverClient) ScriptHashSubscribe(
 		// This is called the first time `ScriptHashSubscribe()` is called for the current server,
 		// and again everytime a new server is connected (failover).
 		func(c *client, result func(string, error)) {
-			// Do something before and after subscribing on a server.
+			// Count the subscription while it waits for a slot and for its initial reply.
 			teardown := setupAndTeardown()
-			// The callback will be called once after subscribing and then more times when the server pushes
-			// notifications. We teardown the subscription setup once.
-			once := sync.Once{}
-			c.ScriptHashSubscribe(scriptHashHex, func(status string, err error) {
-				defer once.Do(teardown)
+			go func() {
+				defer teardown()
+				status, err := c.ScriptHashSubscribe(context.Background(), scriptHashHex, func(status string) {
+					result(status, nil)
+				})
 				result(status, err)
-			})
+			}()
 		},
 		func(status string, err error) {
 			if err != nil {
-				// Can only happen if the failover client is closed.
+				// This includes RPC failures and requests canceled while waiting for a slot.
 				return
 			}
 			result(status)

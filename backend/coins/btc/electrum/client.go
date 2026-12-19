@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
@@ -20,9 +21,19 @@ import (
 )
 
 // client wraps electrum.Client to convert some method inputs and outputs to btcd/btcutil types. It
-// also implements blockchain.Interface.
+// also implements blockchain.AddressClient.
 type client struct {
-	client *electrum.Client
+	client          *electrum.Client
+	scriptHashSlots chan struct{}
+	closed          chan struct{}
+}
+
+func newClient(c *electrum.Client) *client {
+	return &client{
+		client:          c,
+		scriptHashSlots: make(chan struct{}, blockchain.MaxPendingScriptHashSubscriptions),
+		closed:          make(chan struct{}),
+	}
 }
 
 func (c *client) EstimateFee(number int) (btcutil.Amount, error) {
@@ -78,9 +89,9 @@ func (c *client) RelayFee() (btcutil.Amount, error) {
 	return btcutil.NewAmount(fee)
 }
 
-func (c *client) ScriptHashGetHistory(scriptHashHex blockchain.ScriptHashHex) (
+func (c *client) ScriptHashGetHistory(ctx context.Context, scriptHashHex blockchain.ScriptHashHex) (
 	blockchain.TxHistory, error) {
-	historyA, err := c.client.ScriptHashGetHistory(context.Background(), string(scriptHashHex))
+	historyA, err := c.client.ScriptHashGetHistory(ctx, string(scriptHashHex))
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +109,44 @@ func (c *client) ScriptHashGetHistory(scriptHashHex blockchain.ScriptHashHex) (
 	return history, nil
 }
 
+func (c *client) Done() <-chan struct{} {
+	return c.closed
+}
+
 func (c *client) ScriptHashSubscribe(
+	ctx context.Context,
 	scriptHashHex blockchain.ScriptHashHex,
-	success func(string, error),
-) {
-	c.client.ScriptHashSubscribe(context.Background(), string(scriptHashHex), success)
+	notify func(string),
+) (string, error) {
+	// All accounts on this connection share the same limit. Waiting for a
+	// slot must not consume the RPC timeout.
+	select {
+	case c.scriptHashSlots <- struct{}{}:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-c.closed:
+		return "", net.ErrClosed
+	}
+	defer func() { <-c.scriptHashSlots }()
+	// A slot may become available at the same time as cancellation.
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-c.closed:
+		return "", net.ErrClosed
+	default:
+	}
+
+	type reply struct {
+		status string
+		err    error
+	}
+	initial := make(chan reply, 1)
+	c.client.ScriptHashSubscribeWithReply(ctx, string(scriptHashHex), func(status string, err error) {
+		initial <- reply{status, err}
+	}, notify)
+	response := <-initial
+	return response.status, response.err
 }
 
 func (c *client) TransactionBroadcast(transaction *wire.MsgTx) error {
@@ -141,5 +185,6 @@ func (c *client) SetOnError(f func(error)) {
 }
 
 func (c *client) Close() {
+	close(c.closed)
 	c.client.Close()
 }

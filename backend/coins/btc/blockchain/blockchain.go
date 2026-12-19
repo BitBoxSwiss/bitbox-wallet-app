@@ -4,6 +4,7 @@ package blockchain
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -87,6 +88,19 @@ type HeadersResult struct {
 type GetMerkleResult struct {
 	Merkle []TXHash
 	Pos    int
+}
+
+// MaxPendingScriptHashSubscriptions bounds outstanding subscriptions per connection.
+const MaxPendingScriptHashSubscriptions = 32
+
+// AddressClient is bound to a single connection. A new connection needs a
+// fresh set of address subscriptions and its own initial replies.
+type AddressClient interface {
+	Done() <-chan struct{}
+	// ScriptHashSubscribe returns the initial status. The callback receives
+	// notifications, which may arrive before the method returns.
+	ScriptHashSubscribe(context.Context, ScriptHashHex, func(string)) (string, error)
+	ScriptHashGetHistory(context.Context, ScriptHashHex) (TxHistory, error)
 }
 
 // Interface is the interface to a blockchain index backend. Currently geared to Electrum, though
