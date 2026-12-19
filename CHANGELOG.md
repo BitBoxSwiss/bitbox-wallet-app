@@ -8,6 +8,9 @@
 - Disable Tether USDT for BTC Direct
 - Lightning: show contact names alongside addresses in contacts and payment screens
 
+## v4.53.2
+- Bundle BitBox02 and BitBox02 Nova firmware version v9.30.0
+
 ## v4.53.1
 - Extend Windows code signing to the BitBoxApp executable, previously unsigned DLLs, and the uninstaller
 
