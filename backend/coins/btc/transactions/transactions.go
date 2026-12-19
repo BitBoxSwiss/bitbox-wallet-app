@@ -3,12 +3,12 @@
 package transactions
 
 import (
+	"sync"
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/headers"
-	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/synchronizer"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/util"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
@@ -63,6 +63,8 @@ type Interface interface {
 	// ourselves.
 	SpendableOutputs() (map[wire.OutPoint]*SpendableOutput, error)
 
+	SubmitSigned(tx *wire.MsgTx, change int, owned []uint32) error
+
 	// Transactions returns an ordered list of transactions.
 	Transactions(isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error)
 
@@ -79,16 +81,15 @@ type Transactions struct {
 	db      DBInterface
 	headers headers.Interface
 
-	// headersTipHeight is the current chain tip height, so we can compute the number of
-	// confirmations of a transaction.
-	headersTipHeight int
+	inFlight    sync.Map
+	broadcastMu sync.Mutex
 
 	unsubscribeHeadersEvent func()
 
-	synchronizer *synchronizer.Synchronizer
-	blockchain   blockchain.Interface
-	notifier     accounts.Notifier
-	log          *logrus.Entry
+	onChange   func()
+	blockchain blockchain.Interface
+	notifier   accounts.Notifier
+	log        *logrus.Entry
 
 	closed     bool
 	closedLock locker.Locker
@@ -103,7 +104,7 @@ func NewTransactions(
 	net *chaincfg.Params,
 	db DBInterface,
 	headers headers.Interface,
-	synchronizer *synchronizer.Synchronizer,
+	onChange func(),
 	blockchain blockchain.Interface,
 	notifier accounts.Notifier,
 	log *logrus.Entry,
@@ -113,16 +114,15 @@ func NewTransactions(
 		db:      db,
 		headers: headers,
 
-		headersTipHeight: headers.TipHeight(),
-
-		synchronizer: synchronizer,
-		blockchain:   blockchain,
-		notifier:     notifier,
-		log:          log.WithFields(logrus.Fields{"group": "transactions", "net": net.Name}),
+		onChange:   onChange,
+		blockchain: blockchain,
+		notifier:   notifier,
+		log:        log.WithFields(logrus.Fields{"group": "transactions", "net": net.Name}),
 
 		headerTimestampCache: map[int]*time.Time{},
 	}
 	transactions.unsubscribeHeadersEvent = headers.SubscribeEvent(transactions.onHeadersEvent)
+	go transactions.verifyTransactions(true, true)
 	return transactions
 }
 
@@ -219,7 +219,7 @@ func (transactions *Transactions) processTxForAddress(
 		return false, errp.WithMessage(err, "failed to put tx")
 	}
 
-	newlyConfirmed := txInfo.Height <= 0 && height > 0
+	newlyConfirmed := height > 0 && (txInfo.Tx == nil || txInfo.Inclusion != nil && txInfo.Height != height)
 
 	if err := dbTx.AddAddressToTx(txHash, scriptHashHex); err != nil {
 		return false, errp.WithMessage(err, "failed to add address to tx")
@@ -242,15 +242,6 @@ func (transactions *Transactions) processInputsAndOutputsForAddress(
 		// multiple times for different addresses, we index all inputs, even those that didn't
 		// originate from our wallet. At this stage we don't know if it is one of our own inputs,
 		// since the output that it spends might be indexed later.
-		txInTxHash, err := dbTx.Input(txIn.PreviousOutPoint)
-		if err != nil {
-			return errp.WithMessage(err, "failed to retrieve input from previous outpoint")
-		}
-		if txInTxHash != nil && *txInTxHash != txHash {
-			transactions.log.WithFields(logrus.Fields{"txIn.PreviousOutPoint": txIn.PreviousOutPoint,
-				"txInTxHash": txInTxHash, "txHash": txHash}).
-				Warning("Double spend detected")
-		}
 		if err := dbTx.PutInput(txIn.PreviousOutPoint, txHash); err != nil {
 			return errp.WithMessage(err, "failed to store the transaction input")
 		}
@@ -288,50 +279,16 @@ func (transactions *Transactions) allInputsOurs(dbTx DBTxInterface, transaction 
 // include all unspent outputs of confirmed transactions, and unconfirmed outputs that we created
 // ourselves.
 func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*SpendableOutput, error) {
-	return DBView(transactions.db, func(dbTx DBTxInterface) (map[wire.OutPoint]*SpendableOutput, error) {
-		outputs, err := dbTx.Outputs()
-		if err != nil {
-			return nil, err
-		}
-		result := map[wire.OutPoint]*SpendableOutput{}
-		for outPoint, txOut := range outputs {
-			spent, err := transactions.isInputSpent(dbTx, outPoint)
-			if err != nil {
-				return nil, err
-			}
-			if !spent {
-				txInfo, err := dbTx.TxInfo(outPoint.Hash)
-				if err != nil {
-					return nil, err
-				}
-				confirmed := txInfo.Height > 0
-
-				spendable := confirmed
-				if !spendable {
-					allInputsOurs, err := transactions.allInputsOurs(dbTx, txInfo.Tx)
-					if err != nil {
-						return nil, err
-					}
-					spendable = allInputsOurs
-				}
-				if spendable {
-					result[outPoint] = &SpendableOutput{
-						TxOut:           txOut,
-						HeaderTimestamp: txInfo.HeaderTimestamp,
-					}
-				}
-			}
-		}
-		return result, nil
-	})
+	available, _, err := transactions.walletOutputs()
+	return available, err
 }
 
 func (transactions *Transactions) isInputSpent(dbTx DBTxInterface, outPoint wire.OutPoint) (bool, error) {
-	input, err := dbTx.Input(outPoint)
+	spenders, err := dbTx.Spenders(outPoint)
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to retrieve input for outPoint")
 	}
-	return input != nil, nil
+	return len(spenders) > 0, nil
 }
 
 // removeTxForAddress removes the address association for a transaction.
@@ -344,7 +301,7 @@ func (transactions *Transactions) removeTxForAddress(
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to retrieve tx info")
 	}
-	if txInfo == nil {
+	if txInfo.Tx == nil {
 		// Not yet indexed.
 		transactions.log.Debug("Transaction hash not listed")
 		return false, nil
@@ -355,12 +312,16 @@ func (transactions *Transactions) removeTxForAddress(
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to remove address from tx")
 	}
+	if empty && (txInfo.LocalChange != nil || txInfo.Inclusion != nil && txInfo.Inclusion.BlockHash != nil && !txInfo.Inclusion.Failed) {
+		// Withdrawing a claim cannot undo a locally signed spend or an active inclusion proof.
+		return false, dbTx.PutTx(txHash, txInfo.Tx, 0, nil)
+	}
 	if empty {
 		// Tx is not touching any of our outputs anymore. Remove.
 
 		for _, txIn := range txInfo.Tx.TxIn {
 			transactions.log.Debug("Deleting transaction iput")
-			if err := dbTx.DeleteInput(txIn.PreviousOutPoint); err != nil {
+			if err := dbTx.DeleteInput(txIn.PreviousOutPoint, txHash); err != nil {
 				return false, errp.WithMessage(err, "failed to delete input")
 			}
 		}
@@ -409,9 +370,9 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 		if err != nil {
 			return err
 		}
-		previousTxs := map[chainhash.Hash]struct{}{}
+		previousTxs := make(map[chainhash.Hash]int, len(previousHistory))
 		for _, entry := range previousHistory {
-			previousTxs[entry.TXHash.Hash()] = struct{}{}
+			previousTxs[entry.TXHash.Hash()] = entry.Height
 			if _, txOK := txsSet[entry.TXHash.Hash()]; txOK {
 				continue
 			}
@@ -435,6 +396,12 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 		for _, txInfo := range txs {
 			txHash := txInfo.TXHash.Hash()
 			height := txInfo.Height
+			txsToNotify = append(txsToNotify, txHash)
+			previousHeight, existed := previousTxs[txHash]
+			if existed && previousHeight == height {
+				// History and its indexes were committed atomically for this address.
+				continue
+			}
 			tx, headerTimestamp, err := transactions.getTransactionCached(dbTx, txHash, height)
 			if err != nil {
 				return err
@@ -458,13 +425,12 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 			if err != nil {
 				return err
 			}
-			txsToNotify = append(txsToNotify, txHash)
 			if newlyConfirmed {
 				txsToVerify = append(txsToVerify, txToVerify{txHash: txHash, height: height})
 			}
 			// Existing entries are only rechecked when a newly discovered wallet output
 			// reveals an owned input. There is no retroactive validation of cached history.
-			if _, existed := previousTxs[txHash]; !existed {
+			if !existed {
 				txsToCheck[txHash] = tx
 			}
 		}
@@ -507,7 +473,10 @@ func (transactions *Transactions) getTransactionCached(
 		return nil, nil, errp.WithMessage(err, "failed to retrieve transaction info")
 	}
 
-	headerTimestamp := transactions.getCachedTimestampAtHeight(height, txInfo.HeaderTimestamp)
+	var headerTimestamp *time.Time
+	if txInfo.Tx != nil && txInfo.Inclusion == nil {
+		headerTimestamp = transactions.getCachedTimestampAtHeight(height, txInfo.HeaderTimestamp)
+	}
 
 	if txInfo.Tx != nil {
 		if err := ensureTxHash(txHash, txInfo.Tx); err != nil {
@@ -527,42 +496,15 @@ func (transactions *Transactions) getTransactionCached(
 
 // Balance computes the confirmed and unconfirmed balance of the account.
 func (transactions *Transactions) Balance() (*accounts.Balance, error) {
-	return DBView(transactions.db, func(dbTx DBTxInterface) (*accounts.Balance, error) {
-		outputs, err := dbTx.Outputs()
-		if err != nil {
-			return nil, err
-		}
-		var available, incoming int64
-		for outPoint, txOut := range outputs {
-			// What is spent can not be available nor incoming.
-			spent, err := transactions.isInputSpent(dbTx, outPoint)
-			if err != nil {
-				return nil, err
-			}
-			if spent {
-				continue
-			}
-			txInfo, err := dbTx.TxInfo(outPoint.Hash)
-			if err != nil {
-				return nil, err
-			}
-			confirmed := txInfo.Height > 0
-			availableOutput := confirmed
-			if !availableOutput {
-				allInputsOurs, err := transactions.allInputsOurs(dbTx, txInfo.Tx)
-				if err != nil {
-					return nil, err
-				}
-				availableOutput = allInputsOurs
-			}
-			if availableOutput {
-				available += txOut.Value
-			} else {
-				incoming += txOut.Value
-			}
-		}
-		return accounts.NewBalance(coin.NewAmountFromInt64(available), coin.NewAmountFromInt64(incoming)), nil
-	})
+	spendable, incoming, err := transactions.walletOutputs()
+	if err != nil {
+		return nil, err
+	}
+	var available int64
+	for _, output := range spendable {
+		available += output.TxOut.Value
+	}
+	return accounts.NewBalance(coin.NewAmountFromInt64(available), coin.NewAmountFromInt64(incoming)), nil
 }
 
 func (transactions *Transactions) outputToAddress(pkScript []byte) string {
@@ -663,10 +605,11 @@ func (transactions *Transactions) txInfo(
 		}
 
 	}
-	numConfirmations := 0
-	if txInfo.Height > 0 && transactions.headersTipHeight > 0 {
-		numConfirmations = transactions.headersTipHeight - txInfo.Height + 1
+	confirmation, err := txInfo.Confirmation(transactions.headers)
+	if err != nil {
+		return nil, err
 	}
+	numConfirmations := confirmation.Count
 
 	const numConfirmationsComplete = 6
 	status := accounts.TxStatusPending
@@ -675,12 +618,13 @@ func (transactions *Transactions) txInfo(
 	}
 	return &accounts.TransactionData{
 		Fee:                      feeP,
-		Timestamp:                txInfo.HeaderTimestamp,
+		Timestamp:                confirmation.Timestamp,
 		TxID:                     txInfo.TxHash.String(),
 		InternalID:               txInfo.TxHash.String(),
 		NumConfirmations:         numConfirmations,
 		NumConfirmationsComplete: numConfirmationsComplete,
-		Height:                   txInfo.Height,
+		Height:                   confirmation.Height,
+		SPVStatus:                confirmation.Status,
 		Status:                   status,
 		Type:                     txType,
 		Amount:                   coin.NewAmountFromInt64(int64(result)),

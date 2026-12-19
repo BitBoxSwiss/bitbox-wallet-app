@@ -12,19 +12,53 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+// Inclusion is present on transactions first indexed with SPV enforcement.
+// BlockHash binds either outcome to the header used to check the proof.
+type Inclusion struct {
+	Height    int             `json:"height,omitempty"`
+	BlockHash *chainhash.Hash `json:"blockHash,omitempty"`
+	Failed    bool            `json:"failed,omitempty"`
+}
+
 // DBTxInfo contains data stored for a wallet transaction.
 type DBTxInfo struct {
-	Tx               *wire.MsgTx     `json:"Tx"`
-	Height           int             `json:"Height"`
-	Addresses        map[string]bool `json:"addresses"`
-	Verified         *bool           `json:"Verified"`
-	HeaderTimestamp  *time.Time      `json:"ts"`
-	CreatedTimestamp *time.Time      `json:"created"`
+	Tx        *wire.MsgTx     `json:"Tx"`
+	Height    int             `json:"Height"`
+	Addresses map[string]bool `json:"addresses"`
+	Verified  *bool           `json:"Verified,omitempty"` // Historical verification result.
+	Inclusion *Inclusion      `json:"inclusion,omitempty"`
+	// LocalChange records the signed change output index, or -1 for a signed transaction without change.
+	AwaitingBroadcast bool       `json:"awaitingBroadcast,omitempty"`
+	LocalChange       *int       `json:"localChange,omitempty"`
+	HeaderTimestamp   *time.Time `json:"ts"`
+	CreatedTimestamp  *time.Time `json:"created"`
 
 	// TxHash is the same as Tx.TxHash(), but since we already have this value in the database, it
 	// is faster to access it this way than to recompute it.  It is not serialized and stored in the
 	// database.
 	TxHash chainhash.Hash `json:"-"`
+}
+
+// AddressScripts derives the script hashes touched by a proved transaction from its bytes
+// and known wallet prevouts. Address history associations alone are supplied by the server.
+func (info *DBTxInfo) AddressScripts(db DBTxInterface) (map[string]bool, error) {
+	if info.Inclusion == nil {
+		return info.Addresses, nil
+	}
+	scripts := make(map[string]bool)
+	for _, out := range info.Tx.TxOut {
+		scripts[string(getScriptHashHex(out))] = true
+	}
+	for _, in := range info.Tx.TxIn {
+		out, err := db.KnownOutput(in.PreviousOutPoint)
+		if err != nil {
+			return nil, err
+		}
+		if out != nil {
+			scripts[string(getScriptHashHex(out))] = true
+		}
+	}
+	return scripts, nil
 }
 
 // DBTxInterface needs to be implemented to persist all wallet/transaction related data.
@@ -56,20 +90,15 @@ type DBTxInterface interface {
 	// UnverifiedTransactions retrieves all stored transaction hashes of unverified transactions.
 	UnverifiedTransactions() ([]chainhash.Hash, error)
 
-	// MarkTxVerified marks a tx as verified. Stores timestamp of the header this tx appears in.
-	MarkTxVerified(txHash chainhash.Hash, headerTimestamp time.Time) error
+	// CheckedTransactions lists SPV records bound to a block for reorg reconciliation.
+	CheckedTransactions() ([]chainhash.Hash, error)
+	SetInclusion(chainhash.Hash, Inclusion) error
+	SetLocalChange(chainhash.Hash, int) error
+	MarkBroadcast(chainhash.Hash) error
 
-	// PutInput stores a transaction input. It is referenced by the output it spends. The
-	// transaction hash of the transaction this input was found in is recorded. TODO: store slice of
-	// inputs along with the txhash they appear in. If there are more than one, a double spend is
-	// detected.
 	PutInput(wire.OutPoint, chainhash.Hash) error
-
-	// Input retrieves an input. `nil, nil` is returned if not found.
-	Input(wire.OutPoint) (*chainhash.Hash, error)
-
-	// DeleteInput deletes an input (nothing happens if not found).
-	DeleteInput(wire.OutPoint) error
+	Spenders(wire.OutPoint) ([]chainhash.Hash, error)
+	DeleteInput(wire.OutPoint, chainhash.Hash) error
 
 	// PutOutput stores an Output.
 	PutOutput(wire.OutPoint, *wire.TxOut) error

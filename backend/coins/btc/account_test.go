@@ -14,6 +14,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/addresses"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	blockchainMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain/mocks"
+	headersMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/headers/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/config"
@@ -334,6 +335,7 @@ func mockUnifiedAccount(t *testing.T) *Account {
 	require.NoError(t, account.Initialize())
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
 	account.ensureAddresses()
+	account.coin.headers = &headersMock.Interface{}
 	return account
 }
 
@@ -368,14 +370,58 @@ func putWalletTransaction(
 				return err
 			}
 		}
-		if timestamp != nil {
-			return dbTx.MarkTxVerified(txHash, *timestamp)
+		if height > 0 {
+			header := &wire.BlockHeader{MerkleRoot: txHash}
+			if timestamp != nil {
+				header.Timestamp = *timestamp
+			}
+			block := header.BlockHash()
+			account.coin.headers.(*headersMock.Interface).On("VerifiedHeaderByHeight", height).Return(header, 120, nil)
+			return dbTx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block})
 		}
 		return nil
 	})
 	require.NoError(t, err)
 }
 
+// A warning survives correction of one rejected proof while another rejection is active.
+// Withdrawing the remaining claim removes the last failure.
+func TestHasSPVFailures(t *testing.T) {
+	account := mockUnifiedAccount(t)
+	a := txWithOutputs(wire.NewTxOut(1, []byte{1}))
+	b := txWithOutputs(wire.NewTxOut(2, []byte{2}))
+	putWalletTransaction(t, account, a, 98, nil)
+	putWalletTransaction(t, account, b, 99, nil)
+	assertWarning := func(want bool) {
+		t.Helper()
+		got, err := account.HasSPVFailures()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	setFailed := func(tx *wire.MsgTx, failed bool) {
+		t.Helper()
+		require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+			info, err := db.TxInfo(tx.TxHash())
+			if err != nil {
+				return err
+			}
+			return db.SetInclusion(tx.TxHash(), transactions.Inclusion{BlockHash: info.Inclusion.BlockHash, Failed: failed})
+		}))
+	}
+	assertWarning(false)
+	setFailed(a, true)
+	setFailed(b, true)
+	assertWarning(true)
+	setFailed(a, false)
+	assertWarning(true)
+	require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+		return db.PutTx(b.TxHash(), b, 0, nil)
+	}))
+	assertWarning(false)
+}
+
+// A confirmed transaction only attributes use to scripts it actually touches. Pending
+// payments and an unrelated address listed by the server do not become used addresses.
 func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
 	account := mockUnifiedAccount(t)
 
@@ -398,6 +444,7 @@ func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
 		100,
 		&confirmedAt,
 		firstScriptAddress.PubkeyScriptHashHex(),
+		secondScriptAddress.PubkeyScriptHashHex(),
 	)
 
 	putWalletTransaction(
@@ -487,7 +534,7 @@ func TestGetUsedAddressesMixedScriptTypes(t *testing.T) {
 	require.Equal(t, secondTimestamp, *secondResult.LastUsed)
 }
 
-func TestGetUsedAddressesSortsByHeightWhenTimestampMissing(t *testing.T) {
+func TestGetUsedAddressesSortsByHeightWhenTimestampsMatch(t *testing.T) {
 	account := mockUnifiedAccount(t)
 
 	firstUnusedReceive, err := account.subaccounts[0].receiveAddresses.GetUnused()
@@ -526,8 +573,7 @@ func TestGetUsedAddressesSortsByHeightWhenTimestampMissing(t *testing.T) {
 	require.Len(t, usedAddresses, 2)
 	require.Equal(t, secondAddress.ID(), usedAddresses[0].AddressID)
 	require.Equal(t, firstAddress.ID(), usedAddresses[1].AddressID)
-	require.Nil(t, usedAddresses[0].LastUsed)
-	require.Nil(t, usedAddresses[1].LastUsed)
+	require.Equal(t, usedAddresses[0].LastUsed, usedAddresses[1].LastUsed)
 }
 
 func TestGetUsedAddressesFatalError(t *testing.T) {

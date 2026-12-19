@@ -338,7 +338,11 @@ func (account *Account) Initialize() error {
 	account.SetOffline(account.coin.Blockchain().ConnectionError())
 	theHeaders := account.coin.Headers()
 	account.transactions = transactions.NewTransactions(
-		account.coin.Net(), account.db, theHeaders, account.Synchronizer,
+		account.coin.Net(), account.db, theHeaders, func() {
+			if account.Synced() {
+				account.Notify(observable.Event{Subject: string(accountsTypes.EventSyncDone), Action: action.Replace})
+			}
+		},
 		account.coin.Blockchain(), account.notifier, account.log)
 
 	for _, signingConfiguration := range signingConfigurations {
@@ -823,6 +827,37 @@ func (account *Account) lookupAddressByID(
 	return nil, ""
 }
 
+// HasSPVFailures reports rejected proofs that still refer to the current chain.
+func (account *Account) HasSPVFailures() (bool, error) {
+	defer account.initializedLock.RLock()()
+	if !account.initialized || account.closed {
+		return false, nil
+	}
+	return transactions.DBView(account.db, func(db transactions.DBTxInterface) (bool, error) {
+		hashes, err := db.UnverifiedTransactions()
+		if err != nil {
+			return false, err
+		}
+		for _, hash := range hashes {
+			info, err := db.TxInfo(hash)
+			if err != nil {
+				return false, err
+			}
+			if info.Inclusion == nil || !info.Inclusion.Failed {
+				continue
+			}
+			conf, err := info.Confirmation(account.coin.Headers())
+			if err != nil {
+				return false, err
+			}
+			if conf.Status == accounts.SPVFailed {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
 // GetUsedAddresses returns all used wallet addresses from confirmed transaction history.
 // Returns addresses sorted by most recently used first.
 func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
@@ -853,11 +888,22 @@ func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
 			if err != nil {
 				return struct{}{}, err
 			}
-			if txInfo == nil || txInfo.Height <= 0 || txInfo.Tx == nil {
+			if txInfo.Tx == nil {
+				continue
+			}
+			confirmation, err := txInfo.Confirmation(account.coin.Headers())
+			if err != nil {
+				return struct{}{}, err
+			}
+			if confirmation.Height <= 0 {
 				continue
 			}
 
-			for scriptHashHex := range txInfo.Addresses {
+			scripts, err := txInfo.AddressScripts(dbTx)
+			if err != nil {
+				return struct{}{}, err
+			}
+			for scriptHashHex := range scripts {
 				addressID := addresses.AddressID(scriptHashHex)
 				addr, addressType := account.lookupAddressByID(addressID)
 				if addr == nil {
@@ -875,13 +921,13 @@ func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
 				}
 				info := usedAddressesByID[addressID]
 
-				if txInfo.HeaderTimestamp != nil &&
-					(info.addr.LastUsed == nil || txInfo.HeaderTimestamp.After(*info.addr.LastUsed)) {
-					copyTimestamp := *txInfo.HeaderTimestamp
+				if confirmation.Timestamp != nil &&
+					(info.addr.LastUsed == nil || confirmation.Timestamp.After(*info.addr.LastUsed)) {
+					copyTimestamp := *confirmation.Timestamp
 					info.addr.LastUsed = &copyTimestamp
 				}
-				if txInfo.Height > info.lastUsedHeight {
-					info.lastUsedHeight = txInfo.Height
+				if confirmation.Height > info.lastUsedHeight {
+					info.lastUsedHeight = confirmation.Height
 				}
 			}
 		}

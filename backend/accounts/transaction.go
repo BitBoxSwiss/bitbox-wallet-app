@@ -40,6 +40,17 @@ const (
 	TxStatusFailed TxStatus = "failed"
 )
 
+// SPVStatus is independent of payment execution status.
+type SPVStatus string
+
+// SPV statuses describe the inclusion evidence for transactions subject to verification.
+const (
+	SPVUnconfirmed SPVStatus = "unconfirmed"
+	SPVAwaiting    SPVStatus = "awaitingProof"
+	SPVVerified    SPVStatus = "verified"
+	SPVFailed      SPVStatus = "failed"
+)
+
 // AddressAndAmount holds an address and the corresponding amount.
 type AddressAndAmount struct {
 	Address string
@@ -97,6 +108,9 @@ type TransactionData struct {
 	Addresses []AddressAndAmount
 
 	// --- Fields only used by BTC follow:
+
+	// SPVStatus describes local inclusion verification for newly indexed transactions.
+	SPVStatus SPVStatus
 
 	// FeeRatePerKb is the fee rate of the tx (fee / tx size).
 	FeeRatePerKb *btcutil.Amount

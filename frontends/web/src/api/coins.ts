@@ -139,3 +139,10 @@ export type TCoin = {
 export const getSupportedCoins = (): Promise<TCoin[]> => {
   return apiGet('supported-coins');
 };
+
+type TSPVStatus = { success: true; hasVerificationFailures: boolean } | { success: false; errorMessage: string };
+
+export const getSPVStatus = (): Promise<TSPVStatus> => apiGet('spv/status');
+
+export const subscribeSPVStatus = (cb: TSubscriptionCallback<TSPVStatus>): TUnsubscribe =>
+  subscribeEndpoint('spv/status', cb);

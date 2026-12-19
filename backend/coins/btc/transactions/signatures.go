@@ -12,8 +12,8 @@ import (
 )
 
 // verifyHistorySignatures checks newly added history entries and cached spenders of newly discovered
-// wallet outputs. The input index only records one spender per output, so we inspect all cached
-// transactions when outputs are discovered to cover conflicting spends as well.
+// wallet outputs. Historical input indexes can omit competing spenders, so a newly discovered
+// wallet output also needs to be matched against cached transaction inputs.
 func (transactions *Transactions) verifyHistorySignatures(
 	dbTx DBTxInterface,
 	txsToCheck map[chainhash.Hash]*wire.MsgTx,

@@ -123,7 +123,7 @@ func (db *DB) HeaderByHeight(height int) (*wire.BlockHeader, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tip < height {
+	if height < 0 || tip < height {
 		return nil, nil
 	}
 	headerBytes := make([]byte, headerSize)

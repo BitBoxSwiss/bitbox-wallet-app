@@ -289,6 +289,7 @@ export type TTransactionStatus = 'complete' | 'pending' | 'failed';
 export type TTransactionType = 'send' | 'receive' | 'send_to_self';
 
 export type TTransaction = {
+  spvStatus?: 'unconfirmed' | 'awaitingProof' | 'verified' | 'failed';
   addresses: string[];
   amount: TAmountWithConversions;
   amountAtTime: TAmountWithConversions;

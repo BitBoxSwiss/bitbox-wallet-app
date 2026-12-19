@@ -4,12 +4,11 @@
 package mocks
 
 import (
-	"sync"
-
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/btcsuite/btcd/wire/v2"
+	"sync"
 )
 
 // Ensure, that InterfaceMock does implement transactions.Interface.
@@ -30,6 +29,9 @@ var _ transactions.Interface = &InterfaceMock{}
 //			},
 //			SpendableOutputsFunc: func() (map[wire.OutPoint]*transactions.SpendableOutput, error) {
 //				panic("mock out the SpendableOutputs method")
+//			},
+//			SubmitSignedFunc: func(tx *wire.MsgTx, change int, owned []uint32) error {
+//				panic("mock out the SubmitSigned method")
 //			},
 //			TransactionsFunc: func(isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error) {
 //				panic("mock out the Transactions method")
@@ -53,6 +55,9 @@ type InterfaceMock struct {
 	// SpendableOutputsFunc mocks the SpendableOutputs method.
 	SpendableOutputsFunc func() (map[wire.OutPoint]*transactions.SpendableOutput, error)
 
+	// SubmitSignedFunc mocks the SubmitSigned method.
+	SubmitSignedFunc func(tx *wire.MsgTx, change int, owned []uint32) error
+
 	// TransactionsFunc mocks the Transactions method.
 	TransactionsFunc func(isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error)
 
@@ -70,6 +75,15 @@ type InterfaceMock struct {
 		// SpendableOutputs holds details about calls to the SpendableOutputs method.
 		SpendableOutputs []struct {
 		}
+		// SubmitSigned holds details about calls to the SubmitSigned method.
+		SubmitSigned []struct {
+			// Tx is the tx argument value.
+			Tx *wire.MsgTx
+			// Change is the change argument value.
+			Change int
+			// Owned is the owned argument value.
+			Owned []uint32
+		}
 		// Transactions holds details about calls to the Transactions method.
 		Transactions []struct {
 			// IsChange is the isChange argument value.
@@ -86,6 +100,7 @@ type InterfaceMock struct {
 	lockBalance              sync.RWMutex
 	lockClose                sync.RWMutex
 	lockSpendableOutputs     sync.RWMutex
+	lockSubmitSigned         sync.RWMutex
 	lockTransactions         sync.RWMutex
 	lockUpdateAddressHistory sync.RWMutex
 }
@@ -168,6 +183,46 @@ func (mock *InterfaceMock) SpendableOutputsCalls() []struct {
 	mock.lockSpendableOutputs.RLock()
 	calls = mock.calls.SpendableOutputs
 	mock.lockSpendableOutputs.RUnlock()
+	return calls
+}
+
+// SubmitSigned calls SubmitSignedFunc.
+func (mock *InterfaceMock) SubmitSigned(tx *wire.MsgTx, change int, owned []uint32) error {
+	if mock.SubmitSignedFunc == nil {
+		panic("InterfaceMock.SubmitSignedFunc: method is nil but Interface.SubmitSigned was just called")
+	}
+	callInfo := struct {
+		Tx     *wire.MsgTx
+		Change int
+		Owned  []uint32
+	}{
+		Tx:     tx,
+		Change: change,
+		Owned:  owned,
+	}
+	mock.lockSubmitSigned.Lock()
+	mock.calls.SubmitSigned = append(mock.calls.SubmitSigned, callInfo)
+	mock.lockSubmitSigned.Unlock()
+	return mock.SubmitSignedFunc(tx, change, owned)
+}
+
+// SubmitSignedCalls gets all the calls that were made to SubmitSigned.
+// Check the length with:
+//
+//	len(mockedInterface.SubmitSignedCalls())
+func (mock *InterfaceMock) SubmitSignedCalls() []struct {
+	Tx     *wire.MsgTx
+	Change int
+	Owned  []uint32
+} {
+	var calls []struct {
+		Tx     *wire.MsgTx
+		Change int
+		Owned  []uint32
+	}
+	mock.lockSubmitSigned.RLock()
+	calls = mock.calls.SubmitSigned
+	mock.lockSubmitSigned.RUnlock()
 	return calls
 }
 

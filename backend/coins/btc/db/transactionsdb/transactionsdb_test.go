@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -227,14 +228,7 @@ func TestTxQuick(t *testing.T) {
 			if txInfo.Height != expectedHeight {
 				return false
 			}
-			if setHeaderTimestamp {
-				if txInfo.HeaderTimestamp == nil {
-					return false
-				}
-				if txInfo.HeaderTimestamp.UnixNano() != headerTimestamp.UnixNano() {
-					return false
-				}
-			} else if txInfo.HeaderTimestamp != nil {
+			if txInfo.Inclusion == nil || txInfo.HeaderTimestamp != nil {
 				return false
 			}
 			if txInfo.CreatedTimestamp == nil {
@@ -244,20 +238,22 @@ func TestTxQuick(t *testing.T) {
 				return false
 			}
 			allTxHashes[expectedTxHash] = struct{}{}
-			allUnverifiedTxHashes[expectedTxHash] = struct{}{}
+			if expectedHeight > 0 {
+				allUnverifiedTxHashes[expectedTxHash] = struct{}{}
+			}
 			return checkTxHashes()
 		}
 		require.NoError(t, quick.Check(f, nil))
 
 		for txHash := range allUnverifiedTxHashes {
 			t.Run("", func(t *testing.T) {
-				expectedHeaderTimestamp := time.Unix(time.Now().Unix(), 123)
-				require.NoError(t, tx.MarkTxVerified(txHash, expectedHeaderTimestamp))
+				block := chainhash.HashH([]byte("block"))
+				require.NoError(t, tx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block}))
 				delete(allUnverifiedTxHashes, txHash)
 				require.True(t, checkTxHashes())
 				txInfo, err := tx.TxInfo(txHash)
 				require.NoError(t, err)
-				require.Equal(t, expectedHeaderTimestamp.String(), txInfo.HeaderTimestamp.String())
+				require.Equal(t, &block, txInfo.Inclusion.BlockHash)
 				now := time.Now()
 				require.NotNil(t, txInfo.CreatedTimestamp)
 				require.True(t,
@@ -271,7 +267,8 @@ func TestTxQuick(t *testing.T) {
 	})
 }
 
-func TestPutTxHeaderTimestampNotOverwrittenWithNil(t *testing.T) {
+// A changed height clears a rejection so the new claim can be verified independently.
+func TestPutTxHeightInvalidatesRejection(t *testing.T) {
 	testTx(func(tx *Tx) {
 		msgTx := &wire.MsgTx{
 			Version: wire.TxVersion,
@@ -286,13 +283,16 @@ func TestPutTxHeaderTimestampNotOverwrittenWithNil(t *testing.T) {
 		t1 := time.Unix(123456, 789)
 		require.NoError(t, tx.PutTx(txHash, msgTx, 100, &t1))
 
-		// Should not clear existing HeaderTimestamp.
+		block := chainhash.HashH(nil)
+		require.NoError(t, tx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block, Failed: true}))
 		require.NoError(t, tx.PutTx(txHash, msgTx, 101, nil))
 
 		txInfo, err := tx.TxInfo(txHash)
 		require.NoError(t, err)
-		require.NotNil(t, txInfo.HeaderTimestamp)
-		require.Equal(t, t1.UnixNano(), txInfo.HeaderTimestamp.UnixNano())
+		require.Nil(t, txInfo.Inclusion.BlockHash)
+		pending, err := tx.UnverifiedTransactions()
+		require.NoError(t, err)
+		require.Equal(t, []chainhash.Hash{txHash}, pending)
 		require.Equal(t, 101, txInfo.Height)
 	})
 }
@@ -323,12 +323,12 @@ func TestInput(t *testing.T) {
 		})
 
 		// does not exist yet
-		input, err := tx.Input(outpoint1)
+		input, err := tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 
 		// no-op, does not exist yet
-		require.NoError(t, tx.DeleteInput(outpoint1))
+		require.NoError(t, tx.DeleteInput(outpoint1, txhash1))
 
 		require.NoError(t, tx.PutInput(outpoint1, txhash1))
 		require.NoError(t, tx.PutInput(outpoint2, txhash2))
@@ -343,16 +343,16 @@ func TestInput(t *testing.T) {
 			hex.EncodeToString(getRawValue(tx, "inputs", []byte("6666666666666666666666666666666666666666666666666666666666666666:32"))),
 		)
 
-		input, err = tx.Input(outpoint1)
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
-		require.Equal(t, &txhash1, input)
+		require.Equal(t, []chainhash.Hash{txhash1}, input)
 
-		input, err = tx.Input(outpoint2)
+		input, err = tx.Spenders(outpoint2)
 		require.NoError(t, err)
-		require.Equal(t, &txhash2, input)
+		require.Equal(t, []chainhash.Hash{txhash2}, input)
 
-		require.NoError(t, tx.DeleteInput(outpoint1))
-		input, err = tx.Input(outpoint1)
+		require.NoError(t, tx.DeleteInput(outpoint1, txhash1))
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 	})
@@ -360,24 +360,24 @@ func TestInput(t *testing.T) {
 
 func TestInputQuick(t *testing.T) {
 	testTx(func(tx *Tx) {
-		allOutpoints := []wire.OutPoint{}
+		allOutpoints := map[wire.OutPoint]chainhash.Hash{}
 		f := func(outPoint wire.OutPoint, expectedTxHash chainhash.Hash) bool {
 			if err := tx.PutInput(outPoint, expectedTxHash); err != nil {
 				return false
 			}
-			allOutpoints = append(allOutpoints, outPoint)
-			txHash, err := tx.Input(outPoint)
+			allOutpoints[outPoint] = expectedTxHash
+			txHash, err := tx.Spenders(outPoint)
 			if err != nil {
 				return false
 			}
-			return reflect.DeepEqual(&expectedTxHash, txHash)
+			return reflect.DeepEqual([]chainhash.Hash{expectedTxHash}, txHash)
 		}
 		require.NoError(t, quick.Check(f, nil))
 
-		for _, outPoint := range allOutpoints {
+		for outPoint, spender := range allOutpoints {
 			t.Run("", func(t *testing.T) {
-				require.NoError(t, tx.DeleteInput(outPoint))
-				txHash, err := tx.Input(outPoint)
+				require.NoError(t, tx.DeleteInput(outPoint, spender))
+				txHash, err := tx.Spenders(outPoint)
 				require.NoError(t, err)
 				require.Nil(t, txHash)
 			})

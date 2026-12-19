@@ -83,10 +83,14 @@ type HeadersResult struct {
 	Max int
 }
 
+// ErrInvalidMerkleProof identifies a malformed proof response.
+var ErrInvalidMerkleProof = errp.New("invalid Merkle proof")
+
 // GetMerkleResult is returned by GetMerkle().
 type GetMerkleResult struct {
-	Merkle []TXHash
-	Pos    int
+	BlockHeight int
+	Merkle      []TXHash
+	Pos         int
 }
 
 // Interface is the interface to a blockchain index backend. Currently geared to Electrum, though
