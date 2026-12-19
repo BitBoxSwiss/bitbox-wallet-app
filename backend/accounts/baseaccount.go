@@ -62,10 +62,11 @@ type BaseAccount struct {
 
 	coin coin.Coin
 
-	// synced indicates whether the account has loaded and finished the initial sync of the
-	// addresses.
-	synced  atomic.Bool
-	offline atomic.Pointer[error]
+	// counterSynced records whether the request counter has drained at least once.
+	// Accounts with their own sync condition use isSynced exclusively.
+	counterSynced atomic.Bool
+	isSynced      func() bool
+	offline       atomic.Pointer[error]
 
 	// notes handles transaction notes.
 	notes *notes.Notes
@@ -75,24 +76,27 @@ type BaseAccount struct {
 
 // NewBaseAccount creates a new Account instance.
 func NewBaseAccount(config *AccountConfig, coin coin.Coin, log *logrus.Entry) *BaseAccount {
+	return NewBaseAccountWithSyncCondition(config, coin, log, nil)
+}
+
+// NewBaseAccountWithSyncCondition lets the account decide when initial sync is
+// complete. Background work can refresh a synced account but cannot sync it.
+func NewBaseAccountWithSyncCondition(
+	config *AccountConfig, coin coin.Coin, log *logrus.Entry, isSynced func() bool,
+) *BaseAccount {
 	account := &BaseAccount{
-		config: config,
-		coin:   coin,
-		log:    log,
+		config:   config,
+		coin:     coin,
+		log:      log,
+		isSynced: isSynced,
 	}
-	account.Synchronizer = synchronizer.NewSynchronizer(
-		func() {
-			if account.synced.CompareAndSwap(false, true) {
-				account.Notify(observable.Event{
-					Subject: string(types.EventStatusChanged),
-					Action:  action.Reload,
-					Object:  nil,
-				})
-			}
-			account.notifySyncDone()
-		},
-		log,
-	)
+	account.Synchronizer = synchronizer.NewSynchronizer(func() {
+		if isSynced == nil && account.counterSynced.CompareAndSwap(false, true) {
+			account.NotifyInitialSync()
+			return
+		}
+		account.NotifySyncDone()
+	}, log)
 	return account
 }
 
@@ -113,17 +117,15 @@ func (account *BaseAccount) Coin() coin.Coin {
 
 // Synced implements Interface.
 func (account *BaseAccount) Synced() bool {
-	return account.synced.Load()
+	if account.isSynced != nil {
+		return account.isSynced()
+	}
+	return account.counterSynced.Load()
 }
 
 // Close stops the account.
 func (account *BaseAccount) Close() {
-	account.synced.Store(false)
-}
-
-// ResetSynced sets synced to false.
-func (account *BaseAccount) ResetSynced() {
-	account.synced.Store(false)
+	account.counterSynced.Store(false)
 }
 
 // Offline implements Interface.
@@ -167,7 +169,7 @@ func (account *BaseAccount) Initialize(accountIdentifier string) error {
 	if account.config.RateUpdater != nil {
 		account.config.RateUpdater.Observe(func(e observable.Event) {
 			if e.Subject == rates.RatesEventSubject {
-				account.notifySyncDone()
+				account.NotifySyncDone()
 			}
 		})
 	}
@@ -365,7 +367,23 @@ func (account *BaseAccount) historicalValueAndCurrency(transaction *TransactionD
 	return conversion, mainCurrency
 }
 
-func (account *BaseAccount) notifySyncDone() {
+// NotifyInitialSync publishes the transition after the account becomes synced.
+func (account *BaseAccount) NotifyInitialSync() {
+	if !account.Synced() {
+		return
+	}
+	account.Notify(observable.Event{
+		Subject: string(types.EventStatusChanged),
+		Action:  action.Reload,
+	})
+	account.NotifySyncDone()
+}
+
+// NotifySyncDone refreshes observers after account data changes.
+func (account *BaseAccount) NotifySyncDone() {
+	if account.isSynced != nil && !account.isSynced() {
+		return
+	}
 	account.Notify(observable.Event{
 		Subject: string(types.EventSyncDone),
 		Action:  action.Replace,

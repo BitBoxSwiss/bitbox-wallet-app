@@ -41,7 +41,7 @@ func (history TxHistory) Status() string {
 	}
 	status := bytes.Buffer{}
 	for _, tx := range history {
-		status.WriteString(fmt.Sprintf("%s:%d:", tx.TxHash, tx.Height))
+		fmt.Fprintf(&status, "%s:%d:", tx.TxHash, tx.Height)
 	}
 	hash := sha256.Sum256(status.Bytes())
 	return hex.EncodeToString(hash[:])

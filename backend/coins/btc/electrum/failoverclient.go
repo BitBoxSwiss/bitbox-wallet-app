@@ -3,6 +3,7 @@
 package electrum
 
 import (
+	"context"
 	"sync"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
@@ -15,45 +16,77 @@ import (
 
 // failoverClient is an Electrum client that is backed by multiple servers. If a server fails, there
 // is an automatic failover to another server. If all servers fail, there is a retry timeout and all
-// servers are tried again. Subscriptions are automatically re-subscribed on new servers.
+// servers are tried again. Accounts subscribe to their addresses on each new connection.
 type failoverClient struct {
 	failover *failover.Failover[*client]
 
-	connectionError                   error
-	onConnectionErrorChangedCallbacks []func(error)
-	// covers connectionError and onConnectionErrorChangedCallbacks.
-	mu sync.RWMutex
+	// One failover subscription publishes connections to all open accounts.
+	watchOnce sync.Once
+	mu        sync.Mutex
+	current   blockchain.ConnectionStatus
+	watchers  map[chan blockchain.ConnectionStatus]struct{}
 }
 
-// newFailoverClient creates a new failover client.
 func newFailoverClient(opts *failover.Options[*client]) *failoverClient {
 	return &failoverClient{
-		failover:                          failover.New[*client](opts),
-		onConnectionErrorChangedCallbacks: []func(error){},
+		failover: failover.New(opts),
+		watchers: make(map[chan blockchain.ConnectionStatus]struct{}),
 	}
 }
 
-func (f *failoverClient) setConnectionError(err error) {
+func (f *failoverClient) publish(status blockchain.ConnectionStatus) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err != f.connectionError {
-		f.connectionError = err
-		for _, callback := range f.onConnectionErrorChangedCallbacks {
-			go callback(err)
+	// Failover dispatches replay and retry callbacks in goroutines. Ignore
+	// delayed callbacks for a closed client or a retry that already succeeded.
+	if status.Client != nil {
+		select {
+		case <-status.Client.Done():
+			return
+		default:
+		}
+	} else if f.current.Client != nil {
+		select {
+		case <-f.current.Client.Done():
+		default:
+			return
 		}
 	}
+	f.current = status
+	for ch := range f.watchers {
+		// Slow accounts only need the latest connection.
+		select {
+		case <-ch:
+		default:
+		}
+		ch <- status
+	}
 }
 
-func (f *failoverClient) ConnectionError() error {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	return f.connectionError
-}
-
-func (f *failoverClient) RegisterOnConnectionErrorChangedEvent(callback func(error)) {
+func (f *failoverClient) WatchConnections() (<-chan blockchain.ConnectionStatus, func()) {
+	ch := make(chan blockchain.ConnectionStatus, 1)
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.onConnectionErrorChangedCallbacks = append(f.onConnectionErrorChangedCallbacks, callback)
+	f.watchers[ch] = struct{}{}
+	if f.current.Client != nil || f.current.Err != nil {
+		ch <- f.current
+	}
+	f.mu.Unlock()
+	f.watchOnce.Do(func() {
+		go failover.Subscribe(f.failover, func(c *client, result func(*client, error)) {
+			result(c, nil)
+		}, func(c *client, err error) {
+			if err != nil {
+				f.publish(blockchain.ConnectionStatus{Err: err})
+				return
+			}
+			f.publish(blockchain.ConnectionStatus{Client: c})
+		})
+	})
+	return ch, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.watchers, ch)
+	}
 }
 
 func (f *failoverClient) EstimateFee(number int) (btcutil.Amount, error) {
@@ -68,9 +101,9 @@ func (f *failoverClient) GetMerkle(txHash chainhash.Hash, height int) (*blockcha
 	})
 }
 
-func (f *failoverClient) Headers(startHeight int, count int) (*blockchain.HeadersResult, error) {
+func (f *failoverClient) Headers(ctx context.Context, startHeight int, count int) (*blockchain.HeadersResult, error) {
 	return failover.Call(f.failover, func(c *client) (*blockchain.HeadersResult, error) {
-		return c.Headers(startHeight, count)
+		return c.Headers(ctx, startHeight, count)
 	})
 }
 
@@ -97,40 +130,6 @@ func (f *failoverClient) RelayFee() (btcutil.Amount, error) {
 	})
 }
 
-func (f *failoverClient) ScriptHashGetHistory(scriptHashHex blockchain.ScriptHashHex) (blockchain.TxHistory, error) {
-	return failover.Call(f.failover, func(c *client) (blockchain.TxHistory, error) {
-		return c.ScriptHashGetHistory(scriptHashHex)
-	})
-}
-
-func (f *failoverClient) ScriptHashSubscribe(
-	setupAndTeardown func() func(),
-	scriptHashHex blockchain.ScriptHashHex,
-	result func(status string)) {
-	failover.Subscribe(
-		f.failover,
-		// This is called the first time `ScriptHashSubscribe()` is called for the current server,
-		// and again everytime a new server is connected (failover).
-		func(c *client, result func(string, error)) {
-			// Do something before and after subscribing on a server.
-			teardown := setupAndTeardown()
-			// The callback will be called once after subscribing and then more times when the server pushes
-			// notifications. We teardown the subscription setup once.
-			once := sync.Once{}
-			c.ScriptHashSubscribe(scriptHashHex, func(status string, err error) {
-				defer once.Do(teardown)
-				result(status, err)
-			})
-		},
-		func(status string, err error) {
-			if err != nil {
-				// Can only happen if the failover client is closed.
-				return
-			}
-			result(status)
-		})
-}
-
 func (f *failoverClient) TransactionBroadcast(transaction *wire.MsgTx) error {
 	_, err := failover.Call(f.failover, func(c *client) (struct{}, error) {
 		return struct{}{}, c.TransactionBroadcast(transaction)
@@ -138,9 +137,9 @@ func (f *failoverClient) TransactionBroadcast(transaction *wire.MsgTx) error {
 	return err
 }
 
-func (f *failoverClient) TransactionGet(txHash chainhash.Hash) (*wire.MsgTx, error) {
+func (f *failoverClient) TransactionGet(ctx context.Context, txHash chainhash.Hash) (*wire.MsgTx, error) {
 	return failover.Call(f.failover, func(c *client) (*wire.MsgTx, error) {
-		return c.TransactionGet(txHash)
+		return c.TransactionGet(ctx, txHash)
 	})
 }
 

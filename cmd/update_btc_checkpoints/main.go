@@ -45,7 +45,7 @@ func fetchTipCheckpoint(ctx context.Context, code coinpkg.Code, log *logrus.Entr
 		return 0, "", errp.WithMessage(ctx.Err(), "timeout waiting for headers subscription")
 	}
 
-	headersResult, err := client.Headers(height, 1)
+	headersResult, err := client.Headers(ctx, height, 1)
 	if err != nil {
 		return 0, "", err
 	}

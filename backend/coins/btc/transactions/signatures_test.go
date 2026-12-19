@@ -115,7 +115,7 @@ func TestWalletInputSignatures(t *testing.T) {
 			for _, height := range []int{-1, 0, 10} {
 				history := txHistory(parent, forged)
 				history[1].Height = height
-				err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), history)
+				err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), history)
 				require.ErrorContains(t, err, "invalid signature for wallet input")
 				balance, err := s.transactions.Balance()
 				require.NoError(t, err)
@@ -131,10 +131,10 @@ func TestWalletInputSignatures(t *testing.T) {
 
 			s.updateAddressHistory(address, txHistory(parent, spend))
 			// Replacing an accepted spend with a forgery must also roll back its removal.
-			err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(parent, forged))
+			err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txHistory(parent, forged))
 			require.ErrorContains(t, err, "invalid signature for wallet input")
 			// Removing the funding transaction in the same update must not hide input ownership.
-			err = s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(forged))
+			err = s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txHistory(forged))
 			require.ErrorContains(t, err, "invalid signature for wallet input")
 			outputs, err := s.transactions.SpendableOutputs()
 			require.NoError(t, err)
@@ -183,7 +183,7 @@ func TestWalletInputSignaturesLateParent(t *testing.T) {
 				if valid {
 					s.updateAddressHistory(address, history)
 				} else {
-					err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), history)
+					err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), history)
 					require.ErrorContains(t, err, "invalid signature for wallet input")
 					outputs, err := s.transactions.SpendableOutputs()
 					require.NoError(t, err)
@@ -207,7 +207,7 @@ func TestWalletInputSignaturesConflictingSpenders(t *testing.T) {
 	forged.TxOut[0].Value--
 	s.blockchainMock.RegisterTxs(parent, spend, forged)
 	s.updateAddressHistory(change, txHistory(forged, spend))
-	err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(parent, spend))
+	err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txHistory(parent, spend))
 	require.ErrorContains(t, err, "invalid signature for wallet input")
 	outputs, err := s.transactions.SpendableOutputs()
 	require.NoError(t, err)
@@ -234,7 +234,7 @@ func TestWalletInputSignaturesExternalInputs(t *testing.T) {
 			forged := spend.Copy()
 			forged.TxOut[0].Value--
 			s.blockchainMock.RegisterTxs(forged)
-			err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(parent, forged))
+			err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txHistory(parent, forged))
 			require.ErrorContains(t, err, "invalid signature for wallet input")
 			s.updateAddressHistory(address, txHistory(parent, spend))
 			listed, err := s.transactions.Transactions(func(blockchain.ScriptHashHex) bool { return false })
@@ -261,7 +261,7 @@ func TestWalletInputSignaturesMultipleOwnedInputs(t *testing.T) {
 	s.blockchainMock.RegisterTxs(parent, otherParent, forged)
 	s.updateAddressHistory(address, txHistory(parent))
 	s.updateAddressHistory(otherAddress, txHistory(otherParent))
-	err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(parent, forged))
+	err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txHistory(parent, forged))
 	require.ErrorContains(t, err, "invalid signature for wallet input 1")
 	s.blockchainMock.RegisterTxs(spend)
 	s.updateAddressHistory(address, txHistory(parent, spend))
@@ -296,7 +296,7 @@ func TestWalletInputSignaturesInvalidPrevouts(t *testing.T) {
 				}
 				return s.blockchainMock.transactions[hash], nil
 			}
-			err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(parent, spend))
+			err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txHistory(parent, spend))
 			require.Error(t, err)
 			balance, err := s.transactions.Balance()
 			require.NoError(t, err)
@@ -319,7 +319,7 @@ func TestWalletInputSignaturesRemovedParent(t *testing.T) {
 	parentHash := parent.TxHash()
 	s.notifierMock.On("Delete", parentHash[:]).Return(nil).Once()
 	s.updateAddressHistory(address, nil)
-	err := s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(spend))
+	err := s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txHistory(spend))
 	require.ErrorContains(t, err, "invalid signature for wallet input")
 	balance, err := s.transactions.Balance()
 	require.NoError(t, err)
