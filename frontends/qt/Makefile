@@ -55,7 +55,7 @@ linux: linux-bin
 			-appimage \
 			-unsupported-allow-new-glibc \
 			-exclude-libs=$(EXCLUDE_LIBS)
-	mv build/linux-tmp/BitBoxApp*-x86_64.AppImage build/linux/
+	mv build/linux-tmp/BitBoxApp*-x86_64.AppImage build/linux/BitBox-$(APP_VERSION)-x86_64.AppImage
 osx:
 	$(MAKE) clean
 	cd server && $(MAKE) macosx
