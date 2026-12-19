@@ -170,9 +170,6 @@ func NewElectrumConnection(serverInfos []*config.ServerInfo, log *logrus.Entry, 
 	fclient = newFailoverClient(&failover.Options[*client]{
 		Servers:      servers,
 		RetryTimeout: retryTimeout,
-		OnConnect: func(server *failover.Server[*client]) {
-			fclient.setConnectionError(nil)
-		},
 		OnDisconnect: func(server *failover.Server[*client], err error) {
 			log.
 				WithError(err).
@@ -180,13 +177,12 @@ func NewElectrumConnection(serverInfos []*config.ServerInfo, log *logrus.Entry, 
 				Errorf("backend disconnected")
 		},
 		OnRetry: func(err error) {
-			log.WithError(err).Errorf("All backends failed, retrying after %v", retryTimeout)
-			if err != nil {
-				fclient.setConnectionError(err)
-			} else {
+			log.WithError(err).Error("All backends failed, retrying")
+			if err == nil {
 				// Shouldn't happen, a fallback just in case.
-				fclient.setConnectionError(errors.New("Servers unreachable"))
+				err = errors.New("Servers unreachable")
 			}
+			fclient.publish(blockchain.ConnectionStatus{Err: err})
 		},
 	})
 	return fclient

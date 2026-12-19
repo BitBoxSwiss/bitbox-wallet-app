@@ -125,11 +125,6 @@ func (account *BaseAccount) Synced() bool {
 
 // Close stops the account.
 func (account *BaseAccount) Close() {
-	account.ResetSynced()
-}
-
-// ResetSynced resets the sync state tracked by the request counter.
-func (account *BaseAccount) ResetSynced() {
 	account.counterSynced.Store(false)
 }
 

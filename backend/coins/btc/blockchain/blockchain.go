@@ -103,14 +103,21 @@ type AddressClient interface {
 	ScriptHashGetHistory(context.Context, ScriptHashHex) (TxHistory, error)
 }
 
+// ConnectionStatus provides either the current client or the connection error.
+type ConnectionStatus struct {
+	Client AddressClient
+	Err    error
+}
+
 // Interface is the interface to a blockchain index backend. Currently geared to Electrum, though
 // other backends can implement the same interface.
 //
 //go:generate mockery --name Interface
 type Interface interface {
-	ScriptHashGetHistory(ScriptHashHex) (TxHistory, error)
+	// WatchConnections delivers the latest connection and subsequent changes.
+	// Call the returned function when the account closes.
+	WatchConnections() (<-chan ConnectionStatus, func())
 	TransactionGet(chainhash.Hash) (*wire.MsgTx, error)
-	ScriptHashSubscribe(func() func(), ScriptHashHex, func(string))
 	HeadersSubscribe(func(*types.Header))
 	TransactionBroadcast(*wire.MsgTx) error
 	RelayFee() (btcutil.Amount, error)
@@ -118,7 +125,5 @@ type Interface interface {
 	Headers(int, int) (*HeadersResult, error)
 	GetMerkle(chainhash.Hash, int) (*GetMerkleResult, error)
 	Close()
-	ConnectionError() error
-	RegisterOnConnectionErrorChangedEvent(func(error))
 	ManualReconnect()
 }

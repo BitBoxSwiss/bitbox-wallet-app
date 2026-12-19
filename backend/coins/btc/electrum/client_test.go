@@ -14,6 +14,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/block-client-go/electrum"
 	"github.com/BitBoxSwiss/block-client-go/electrum/types"
+	"github.com/BitBoxSwiss/block-client-go/failover"
 	rpc "github.com/BitBoxSwiss/block-client-go/jsonrpc/types"
 	"github.com/stretchr/testify/require"
 )
@@ -211,6 +212,41 @@ func TestScriptHashSubscribeClose(t *testing.T) {
 			require.Error(t, <-results)
 		}
 		require.Empty(t, c.scriptHashSlots)
+	})
+}
+
+// Accounts joining before and after the first connection see the same client.
+// After failover, delayed events cannot replace a live connection with a stale one.
+func TestWatchConnections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, peerA := net.Pipe()
+		defer peerA.Close()
+		first, _ := connectTestClient(t, a, peerA)
+		b, peerB := net.Pipe()
+		defer peerB.Close()
+		second, _ := connectTestClient(t, b, peerB)
+		f := newFailoverClient(&failover.Options[*client]{
+			StartIndex: func() int { return 0 },
+			Servers: []*failover.Server[*client]{
+				{Connect: func() (*client, error) { return first, nil }},
+				{Connect: func() (*client, error) { return second, nil }},
+			},
+		})
+		defer f.Close()
+		updates, stop := f.WatchConnections()
+		defer stop()
+		require.Same(t, first, (<-updates).Client)
+		other, unsubscribe := f.WatchConnections()
+		require.Same(t, first, (<-other).Client)
+		unsubscribe()
+		peerA.Close()
+		synctest.Wait()
+		require.Len(t, updates, 1)
+		require.Same(t, second, (<-updates).Client)
+		f.publish(blockchain.ConnectionStatus{Client: first})
+		f.publish(blockchain.ConnectionStatus{Err: net.ErrClosed})
+		require.Empty(t, updates)
+		require.Empty(t, other)
 	})
 }
 

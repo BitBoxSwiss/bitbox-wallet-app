@@ -166,9 +166,9 @@ func TestBaseAccount(t *testing.T) {
 		done()
 		require.Equal(t, types.EventSyncDone, checkEvent())
 
-		account.ResetSynced()
+		account.Close()
 		require.False(t, account.Synced())
-		account.ResetSynced()
+		account.Close()
 		require.False(t, account.Synced())
 	})
 

@@ -15,6 +15,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/block-client-go/electrum"
 	"github.com/BitBoxSwiss/block-client-go/electrum/types"
+	jsonrpctypes "github.com/BitBoxSwiss/block-client-go/jsonrpc/types"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -34,6 +35,21 @@ func newClient(c *electrum.Client) *client {
 		scriptHashSlots: make(chan struct{}, blockchain.MaxPendingScriptHashSubscriptions),
 		closed:          make(chan struct{}),
 	}
+}
+
+// IsConnectionError identifies interrupted downloads that can be retried on
+// the next connection.
+func IsConnectionError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
+	}
+	// aiorpcX disconnects on excessive resource usage (-101). The client
+	// switches servers after exhausting retries on server busy (-102).
+	rpcErr, ok := errors.AsType[*jsonrpctypes.RPCError](err)
+	return ok && (rpcErr.Code == -101 || rpcErr.Code == -102)
 }
 
 func (c *client) EstimateFee(number int) (btcutil.Amount, error) {

@@ -3,6 +3,7 @@
 package btc
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -97,6 +98,9 @@ type Account struct {
 	// need an accurate count of addresses synced, this should probably be turned into a map (set)
 	// instead.
 	syncedAddressesCount uint32
+	syncedPass           atomic.Pointer[addressSync]
+	cancelSync           context.CancelFunc
+	unwatchConnections   func()
 
 	transactions transactions.Interface
 
@@ -142,7 +146,6 @@ func NewAccount(
 	log.Debug("Creating new account")
 
 	account := &Account{
-		BaseAccount:                accounts.NewBaseAccount(config, coin, log),
 		coin:                       coin,
 		dbSubfolder:                "", // set in Initialize()
 		forceGapLimits:             forceGapLimits,
@@ -150,6 +153,7 @@ func NewAccount(
 		log:                        log,
 		httpClient:                 httpClient,
 	}
+	account.BaseAccount = accounts.NewBaseAccountWithSyncCondition(config, coin, log, account.addressesSynced)
 	return account
 }
 
@@ -285,10 +289,6 @@ func (account *Account) Initialize() error {
 		if account.initialized {
 			return
 		}
-		if account.transactions != nil {
-			account.transactions.Close()
-			account.transactions = nil
-		}
 		if account.db != nil {
 			if closeErr := account.db.Close(); closeErr != nil {
 				account.log.WithError(closeErr).Error("couldn't close db")
@@ -319,28 +319,9 @@ func (account *Account) Initialize() error {
 	account.db = db
 	account.log.Debugf("Opened the database '%s' to persist the transactions.", dbName)
 
-	onConnectionStatusChanged := func(err error) {
-		if err != nil {
-			account.log.WithError(err).Warn("Connection to blockchain backend lost")
-			account.SetOffline(err)
-		} else {
-			// when we have previously been offline, the initial sync status is set back
-			// as we need to synchronize with the new backend.
-			account.ResetSynced()
-			account.SetOffline(nil)
-			account.minRelayFeeRate = nil
-			account.log.Debug("Connection to blockchain backend established")
-		}
-	}
 	if err := account.coin.Initialize(); err != nil {
 		return err
 	}
-	account.SetOffline(account.coin.Blockchain().ConnectionError())
-	theHeaders := account.coin.Headers()
-	account.transactions = transactions.NewTransactions(
-		account.coin.Net(), account.db, theHeaders, account.Synchronizer,
-		account.coin.Blockchain(), account.notifier, account.log)
-
 	for _, signingConfiguration := range signingConfigurations {
 
 		var subacc subaccount
@@ -362,9 +343,15 @@ func (account *Account) Initialize() error {
 	if err := account.BaseAccount.Initialize(accountIdentifier); err != nil {
 		return err
 	}
-	account.coin.Blockchain().RegisterOnConnectionErrorChangedEvent(onConnectionStatusChanged)
+	account.transactions = transactions.NewTransactions(
+		account.coin.Net(), account.db, account.coin.Headers(), account.Synchronizer,
+		account.coin.Blockchain(), account.notifier, account.log)
+	ctx, cancel := context.WithCancel(context.Background())
+	connections, unwatch := account.coin.Blockchain().WatchConnections()
+	account.cancelSync = cancel
+	account.unwatchConnections = unwatch
 	account.initialized = true
-	go account.ensureAddresses()
+	go account.watchConnections(ctx, connections)
 	return nil
 }
 
@@ -453,11 +440,12 @@ func (account *Account) Close() {
 		account.log.Debug("account aleady closed")
 		return
 	}
+	if account.cancelSync != nil {
+		account.cancelSync()
+		account.unwatchConnections()
+	}
 	account.BaseAccount.Close()
 	account.log.Info("Closed account")
-	// TODO: deregister from json RPC client. The client can be closed when no account uses
-	// the client any longer.
-	account.ResetSynced()
 	if account.transactions != nil {
 		account.transactions.Close()
 	}
@@ -652,89 +640,6 @@ func (account *Account) reportFatalSyncError(err error, msg string) {
 		Action:  action.Reload,
 		Object:  nil,
 	})
-}
-
-// onAddressStatus is called when the status (tx history) of an address might have changed. It is
-// called when the address is initialized, and when the backend notifies us of changes to it. If
-// there was indeed change, the tx history is downloaded and processed.
-func (account *Account) onAddressStatus(address *addresses.AccountAddress, status string) {
-	if account.isClosed() {
-		account.log.Debug("Ignoring result of ScriptHashSubscribe after the account was closed")
-		return
-	}
-	addressHistory, err := account.getAddressHistory(address)
-	if err != nil {
-		account.reportFatalSyncError(err, "getAddressHistory failed")
-		return
-	}
-	if status == addressHistory.Status() {
-		account.incAndEmitSyncCounter()
-		// Address didn't change.  Note: there is a potential race condition where to concurrent
-		// onAddressStatus calls with the same `status` can pass this check and continue below, but
-		// that only leads to too much work (downloading the history again), not an invalid state.
-		return
-	}
-
-	account.log.Debug("Address status changed, fetching history.")
-
-	defer account.Synchronizer.IncRequestsCounter()()
-	history, err := account.coin.Blockchain().ScriptHashGetHistory(address.PubkeyScriptHashHex())
-	if err != nil {
-		// We are not closing client.blockchain here, as it is reused per coin with
-		// different accounts.
-		account.reportFatalSyncError(err, "ScriptHashGetHistory failed")
-		return
-	}
-	// Safe some work in case account was closed in the meantime.
-	if account.isClosed() {
-		account.log.Debug("Ignoring result of ScriptHashGetHistory after the account was closed")
-		return
-	}
-
-	if err := account.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), history); err != nil {
-		account.reportFatalSyncError(err, "UpdateAddressHistory failed")
-		return
-	}
-	account.incAndEmitSyncCounter()
-	account.ensureAddresses()
-}
-
-// ensureAddresses is the entry point of syncing up the account. It extends the receive and change
-// address chains to discover all funds, with respect to the gap limit. In the end, there are
-// `gapLimit` unused addresses in the tail. It is also called whenever the status (tx history) of
-// changes, to keep the gapLimit tail.
-func (account *Account) ensureAddresses() {
-	defer account.Synchronizer.IncRequestsCounter()()
-
-	syncSequence := func(addressChain *addresses.AddressChain) {
-		for {
-			newAddresses, err := addressChain.EnsureAddresses()
-			if err != nil {
-				account.reportFatalSyncError(err, "EnsureAddresses failed")
-				return
-			}
-			if len(newAddresses) == 0 {
-				break
-			}
-			for _, address := range newAddresses {
-				account.subscribeAddress(address)
-			}
-		}
-	}
-	for _, subacc := range account.subaccounts {
-		syncSequence(subacc.receiveAddresses)
-		syncSequence(subacc.changeAddresses)
-	}
-}
-
-func (account *Account) subscribeAddress(address *addresses.AccountAddress) {
-	account.coin.Blockchain().ScriptHashSubscribe(
-		account.Synchronizer.IncRequestsCounter,
-		address.PubkeyScriptHashHex(),
-		func(status string) {
-			go account.onAddressStatus(address, status)
-		},
-	)
 }
 
 // Transactions implements accounts.Interface.

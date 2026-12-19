@@ -78,10 +78,6 @@ func (blockchain *BlockchainMock) Headers(startHeight int, count int) (*blockcha
 	}, nil
 }
 
-func (blockchain *BlockchainMock) ConnectionError() error {
-	return nil
-}
-
 type transactionsSuite struct {
 	suite.Suite
 

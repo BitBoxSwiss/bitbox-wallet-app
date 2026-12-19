@@ -3,6 +3,8 @@
 package addresses
 
 import (
+	"slices"
+
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
@@ -99,17 +101,29 @@ func (addresses *AddressChain) LookupByAddressID(addressID AddressID) *AccountAd
 	return addresses.addressesByID[addressID]
 }
 
+// Addresses returns a snapshot of all addresses derived so far for resubscription.
+func (addresses *AddressChain) Addresses() []*AccountAddress {
+	defer addresses.addressesLock.RLock()()
+	return slices.Clone(addresses.addresses)
+}
+
 // EnsureAddresses appends addresses to the address chain until there are `gapLimit` unused
 // ones, and returns the new addresses.
 func (addresses *AddressChain) EnsureAddresses() ([]*AccountAddress, error) {
 	defer addresses.addressesLock.Lock()()
 	addedAddresses := []*AccountAddress{}
-	unusedAddressCount, err := addresses.unusedTailCount()
-	if err != nil {
-		return nil, err
+	// Newly derived addresses can already have history on disk. Follow it
+	// to the full gap before server replies can remove earlier payments.
+	for {
+		unusedAddressCount, err := addresses.unusedTailCount()
+		if err != nil {
+			return nil, err
+		}
+		if unusedAddressCount >= addresses.gapLimit {
+			return addedAddresses, nil
+		}
+		for i := 0; i < addresses.gapLimit-unusedAddressCount; i++ {
+			addedAddresses = append(addedAddresses, addresses.addAddress())
+		}
 	}
-	for i := 0; i < addresses.gapLimit-unusedAddressCount; i++ {
-		addedAddresses = append(addedAddresses, addresses.addAddress())
-	}
-	return addedAddresses, nil
 }
