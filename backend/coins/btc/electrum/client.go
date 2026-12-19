@@ -21,11 +21,14 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+const maxPendingMerkleRequests = 32
+
 // client wraps electrum.Client to convert some method inputs and outputs to btcd/btcutil types. It
 // also implements blockchain.AddressClient.
 type client struct {
 	client          *electrum.Client
 	scriptHashSlots chan struct{}
+	merkleSlots     chan struct{}
 	closed          chan struct{}
 }
 
@@ -33,6 +36,7 @@ func newClient(c *electrum.Client) *client {
 	return &client{
 		client:          c,
 		scriptHashSlots: make(chan struct{}, blockchain.MaxPendingScriptHashSubscriptions),
+		merkleSlots:     make(chan struct{}, maxPendingMerkleRequests),
 		closed:          make(chan struct{}),
 	}
 }
@@ -60,8 +64,40 @@ func (c *client) EstimateFee(number int) (btcutil.Amount, error) {
 	return btcutil.NewAmount(fee)
 }
 
+// All accounts on this connection share each limit. Waiting for a slot must
+// not consume the RPC timeout.
+func (c *client) acquireSlot(ctx context.Context, slots chan struct{}) (func(), error) {
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.closed:
+		return nil, net.ErrClosed
+	}
+	release := func() { <-slots }
+	// A slot may become available at the same time as cancellation.
+	select {
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	case <-c.closed:
+		release()
+		return nil, net.ErrClosed
+	default:
+		return release, nil
+	}
+}
+
 func (c *client) GetMerkle(txHash chainhash.Hash, height int) (*blockchain.GetMerkleResult, error) {
-	result, err := c.client.GetMerkle(context.Background(), txHash.String(), height)
+	// Header sync can trigger proof requests for every unverified transaction.
+	// Keep subscription slots available while those requests drain.
+	ctx := context.Background()
+	release, err := c.acquireSlot(ctx, c.merkleSlots)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	result, err := c.client.GetMerkle(ctx, txHash.String(), height)
 	if err != nil {
 		return nil, err
 	}
@@ -134,24 +170,11 @@ func (c *client) ScriptHashSubscribe(
 	scriptHashHex blockchain.ScriptHashHex,
 	notify func(string),
 ) (string, error) {
-	// All accounts on this connection share the same limit. Waiting for a
-	// slot must not consume the RPC timeout.
-	select {
-	case c.scriptHashSlots <- struct{}{}:
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-c.closed:
-		return "", net.ErrClosed
+	release, err := c.acquireSlot(ctx, c.scriptHashSlots)
+	if err != nil {
+		return "", err
 	}
-	defer func() { <-c.scriptHashSlots }()
-	// A slot may become available at the same time as cancellation.
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-c.closed:
-		return "", net.ErrClosed
-	default:
-	}
+	defer release()
 
 	type reply struct {
 		status string

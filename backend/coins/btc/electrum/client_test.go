@@ -16,6 +16,7 @@ import (
 	"github.com/BitBoxSwiss/block-client-go/electrum/types"
 	"github.com/BitBoxSwiss/block-client-go/failover"
 	rpc "github.com/BitBoxSwiss/block-client-go/jsonrpc/types"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -247,6 +248,57 @@ func TestWatchConnections(t *testing.T) {
 		f.publish(blockchain.ConnectionStatus{Err: net.ErrClosed})
 		require.Empty(t, updates)
 		require.Empty(t, other)
+	})
+}
+
+// A full connection-wide proof queue still allows subscriptions. Each success
+// or error admits one more proof, and disconnecting cancels queued requests.
+func TestGetMerkleLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, peer := net.Pipe()
+		defer peer.Close()
+		c, server := connectTestClient(t, conn, peer)
+		const method = "blockchain.transaction.get_merkle"
+		fetch := func(i int, results chan<- error) {
+			_, err := c.GetMerkle(chainhash.Hash{byte(i)}, 1)
+			results <- err
+		}
+		results := make(chan error, maxPendingMerkleRequests)
+		ids := make([]int, maxPendingMerkleRequests)
+		for i := range ids {
+			go fetch(i, results)
+			ids[i] = server.read(method).ID
+		}
+		go fetch(len(ids), results)
+		go fetch(len(ids)+1, results)
+		synctest.Wait()
+
+		// Any excess proof request would be waiting to write to the pipe
+		// ahead of this subscription.
+		subscribed := make(chan error, 1)
+		go subscribe(c, testScriptHash(0), subscribed)
+		server.reply(server.read(subscribeMethod).ID)
+		require.NoError(t, <-subscribed)
+
+		server.sendf(`{"jsonrpc":"2.0","id":%d,"result":{"block_height":1,"merkle":[],"pos":0}}`, ids[0])
+		require.NoError(t, <-results)
+		server.read(method)
+		server.sendf(`{"jsonrpc":"2.0","id":%d,"error":{"message":"rejected"}}`, ids[1])
+		require.EqualError(t, <-results, "rejected")
+		server.read(method)
+
+		queued := make(chan error, 1)
+		go fetch(len(ids)+2, queued)
+		synctest.Wait()
+		require.Empty(t, queued)
+		c.Close()
+		synctest.Wait()
+		require.ErrorIs(t, <-queued, net.ErrClosed)
+		require.Len(t, results, maxPendingMerkleRequests)
+		for range maxPendingMerkleRequests {
+			require.Error(t, <-results)
+		}
+		require.Empty(t, c.merkleSlots)
 	})
 }
 
