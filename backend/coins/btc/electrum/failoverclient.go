@@ -3,6 +3,7 @@
 package electrum
 
 import (
+	"context"
 	"sync"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
@@ -100,9 +101,9 @@ func (f *failoverClient) GetMerkle(txHash chainhash.Hash, height int) (*blockcha
 	})
 }
 
-func (f *failoverClient) Headers(startHeight int, count int) (*blockchain.HeadersResult, error) {
+func (f *failoverClient) Headers(ctx context.Context, startHeight int, count int) (*blockchain.HeadersResult, error) {
 	return failover.Call(f.failover, func(c *client) (*blockchain.HeadersResult, error) {
-		return c.Headers(startHeight, count)
+		return c.Headers(ctx, startHeight, count)
 	})
 }
 
@@ -136,9 +137,9 @@ func (f *failoverClient) TransactionBroadcast(transaction *wire.MsgTx) error {
 	return err
 }
 
-func (f *failoverClient) TransactionGet(txHash chainhash.Hash) (*wire.MsgTx, error) {
+func (f *failoverClient) TransactionGet(ctx context.Context, txHash chainhash.Hash) (*wire.MsgTx, error) {
 	return failover.Call(f.failover, func(c *client) (*wire.MsgTx, error) {
-		return c.TransactionGet(txHash)
+		return c.TransactionGet(ctx, txHash)
 	})
 }
 

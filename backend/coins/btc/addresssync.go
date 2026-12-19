@@ -70,9 +70,9 @@ func (account *Account) syncAddresses(ctx context.Context, client blockchain.Add
 	if !pass.active() {
 		return
 	}
-	// Cancellation interrupts both queued subscriptions and pending history
-	// requests. Synced also checks the connection directly, so it cannot lag
-	// behind this goroutine when failover starts.
+	// Cancellation interrupts queued subscriptions, history requests and
+	// transaction downloads. Synced also checks the connection directly,
+	// so it cannot lag behind this goroutine when failover starts.
 	go func() {
 		select {
 		case <-client.Done():
@@ -214,7 +214,7 @@ func (account *Account) onAddressStatus(ctx context.Context, pass *addressSync, 
 		if !pass.active() {
 			return context.Canceled
 		}
-		if err := account.transactions.UpdateAddressHistory(hash, history); err != nil {
+		if err := account.transactions.UpdateAddressHistory(ctx, pass.client, hash, history); err != nil {
 			// A transaction download can return an error before the
 			// asynchronous failover callback closes this connection.
 			if pass.active() && !electrum.IsConnectionError(err) {

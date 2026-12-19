@@ -93,9 +93,16 @@ type GetMerkleResult struct {
 // MaxPendingScriptHashSubscriptions bounds outstanding subscriptions per connection.
 const MaxPendingScriptHashSubscriptions = 32
 
+// TransactionClient downloads transactions and their header timestamps.
+type TransactionClient interface {
+	TransactionGet(context.Context, chainhash.Hash) (*wire.MsgTx, error)
+	Headers(context.Context, int, int) (*HeadersResult, error)
+}
+
 // AddressClient is bound to a single connection. A new connection needs a
 // fresh set of address subscriptions and its own initial replies.
 type AddressClient interface {
+	TransactionClient
 	Done() <-chan struct{}
 	// ScriptHashSubscribe returns the initial status. The callback receives
 	// notifications, which may arrive before the method returns.
@@ -114,15 +121,14 @@ type ConnectionStatus struct {
 //
 //go:generate mockery --name Interface
 type Interface interface {
+	TransactionClient
 	// WatchConnections delivers the latest connection and subsequent changes.
 	// Call the returned function when the account closes.
 	WatchConnections() (<-chan ConnectionStatus, func())
-	TransactionGet(chainhash.Hash) (*wire.MsgTx, error)
 	HeadersSubscribe(func(*types.Header))
 	TransactionBroadcast(*wire.MsgTx) error
 	RelayFee() (btcutil.Amount, error)
 	EstimateFee(int) (btcutil.Amount, error)
-	Headers(int, int) (*HeadersResult, error)
 	GetMerkle(chainhash.Hash, int) (*GetMerkleResult, error)
 	Close()
 	ManualReconnect()

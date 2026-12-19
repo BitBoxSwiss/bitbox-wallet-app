@@ -112,8 +112,8 @@ func (c *client) GetMerkle(txHash chainhash.Hash, height int) (*blockchain.GetMe
 	return &blockchain.GetMerkleResult{Merkle: merkle, Pos: result.Pos}, nil
 }
 
-func (c *client) Headers(startHeight int, count int) (*blockchain.HeadersResult, error) {
-	headersResult, err := c.client.Headers(context.Background(), startHeight, count)
+func (c *client) Headers(ctx context.Context, startHeight int, count int) (*blockchain.HeadersResult, error) {
+	headersResult, err := c.client.Headers(ctx, startHeight, count)
 	if err != nil {
 		return nil, err
 	}
@@ -203,8 +203,8 @@ func (c *client) TransactionBroadcast(transaction *wire.MsgTx) error {
 	return nil
 }
 
-func (c *client) TransactionGet(txHash chainhash.Hash) (*wire.MsgTx, error) {
-	rawTx, err := c.client.TransactionGet(context.Background(), txHash.String())
+func (c *client) TransactionGet(ctx context.Context, txHash chainhash.Hash) (*wire.MsgTx, error) {
+	rawTx, err := c.client.TransactionGet(ctx, txHash.String())
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ package headers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -223,7 +224,7 @@ func (headers *Headers) download() {
 			// TODO
 			return
 		}
-		headersResult, err := headers.blockchain.Headers(tip+1, headers.headersPerBatch)
+		headersResult, err := headers.blockchain.Headers(context.Background(), tip+1, headers.headersPerBatch)
 		if err != nil {
 			// TODO
 			headers.log.WithError(err).Error("blockchain.Headers")

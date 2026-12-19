@@ -39,7 +39,7 @@ func (b *BlockchainMock) ScriptHashGetHistory(ctx context.Context, s blockchain.
 }
 
 // TransactionGet implements Interface.
-func (b *BlockchainMock) TransactionGet(h chainhash.Hash) (*wire.MsgTx, error) {
+func (b *BlockchainMock) TransactionGet(_ context.Context, h chainhash.Hash) (*wire.MsgTx, error) {
 	if b.MockTransactionGet != nil {
 		return b.MockTransactionGet(h)
 	}
@@ -91,7 +91,7 @@ func (b *BlockchainMock) EstimateFee(i int) (btcutil.Amount, error) {
 }
 
 // Headers implements Interface.
-func (b *BlockchainMock) Headers(i1 int, i2 int) (*blockchain.HeadersResult, error) {
+func (b *BlockchainMock) Headers(_ context.Context, i1 int, i2 int) (*blockchain.HeadersResult, error) {
 	if b.MockHeaders != nil {
 		return b.MockHeaders(i1, i2)
 	}

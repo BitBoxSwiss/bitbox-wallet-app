@@ -3,6 +3,7 @@
 package transactions_test
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func (blockchain *BlockchainMock) RegisterTxs(txs ...*wire.MsgTx) {
 }
 
 // TransactionGet returns a registered transaction, unless transactionGet overrides it.
-func (blockchain *BlockchainMock) TransactionGet(txHash chainhash.Hash) (*wire.MsgTx, error) {
+func (blockchain *BlockchainMock) TransactionGet(_ context.Context, txHash chainhash.Hash) (*wire.MsgTx, error) {
 	if blockchain.transactionGet != nil {
 		return blockchain.transactionGet(txHash)
 	}
@@ -65,7 +66,7 @@ func (blockchain *BlockchainMock) TransactionGet(txHash chainhash.Hash) (*wire.M
 	return tx, nil
 }
 
-func (blockchain *BlockchainMock) Headers(startHeight int, count int) (*blockchainpkg.HeadersResult, error) {
+func (blockchain *BlockchainMock) Headers(_ context.Context, startHeight int, count int) (*blockchainpkg.HeadersResult, error) {
 	headers := make([]*wire.BlockHeader, 0, count)
 	for i := 0; i < count; i++ {
 		headers = append(headers, &wire.BlockHeader{
@@ -136,7 +137,7 @@ func (s *transactionsSuite) updateAddressHistory(
 		s.notifierMock.On("Put", tx.TXHash[:]).Return(nil).Once()
 	}
 
-	s.Require().NoError(s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txs))
+	s.Require().NoError(s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), txs))
 }
 
 func newTx(
@@ -203,6 +204,37 @@ func (s *transactionsSuite) TestUpdateAddressHistorySingleTxReceive() {
 	s.Require().Equal(expectedTimestamp.UnixNano(), transactions[0].Timestamp.UnixNano())
 }
 
+// Closing an account cancels the sync pass while the database waits for its
+// write transaction. Both a transaction fetch and a timestamp lookup must
+// use that pass's context and roll back the unfinished history.
+func (s *transactionsSuite) TestCancelHistoryDownload() {
+	addresses, err := s.addressChain.EnsureAddresses()
+	s.Require().NoError(err)
+	scriptHash := addresses[0].PubkeyScriptHashHex()
+	hash := chainhash.HashH([]byte("pending"))
+	for _, height := range []int{0, 42} {
+		ctx, cancel := context.WithCancel(s.T().Context())
+		client := &blockchainMock.Interface{}
+		var request *mock.Call
+		if height == 0 {
+			request = client.On("TransactionGet", ctx, hash)
+		} else {
+			request = client.On("Headers", ctx, height, 1)
+		}
+		request.Run(func(mock.Arguments) { cancel() }).Return(nil, context.Canceled).Once()
+		history := blockchainpkg.TxHistory{{TXHash: blockchainpkg.TXHash(hash), Height: height}}
+		err := s.transactions.UpdateAddressHistory(ctx, client, scriptHash, history)
+		cancel()
+		s.Require().ErrorIs(err, context.Canceled)
+		client.AssertExpectations(s.T())
+		stored, err := transactions.DBView(s.db, func(tx transactions.DBTxInterface) (blockchainpkg.TxHistory, error) {
+			return tx.AddressHistory(scriptHash)
+		})
+		s.Require().NoError(err)
+		s.Require().Empty(stored)
+	}
+}
+
 func (s *transactionsSuite) TestUpdateAddressHistoryRejectsMismatchingTxHash() {
 	addresses, err := s.addressChain.EnsureAddresses()
 	s.Require().NoError(err)
@@ -211,7 +243,7 @@ func (s *transactionsSuite) TestUpdateAddressHistoryRejectsMismatchingTxHash() {
 	claimedTxHash := chainhash.HashH([]byte("claimed transaction"))
 	s.blockchainMock.transactions[claimedTxHash] = tx1
 
-	err = s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), []*blockchainpkg.TxInfo{
+	err = s.transactions.UpdateAddressHistory(s.T().Context(), s.blockchainMock, address.PubkeyScriptHashHex(), []*blockchainpkg.TxInfo{
 		{TXHash: blockchainpkg.TXHash(claimedTxHash), Height: 0},
 	})
 	s.Require().ErrorContains(err, "transaction hash mismatch")
