@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -57,6 +58,7 @@ func (transactions *Transactions) verifyHistorySignatures(
 func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.MsgTx) error {
 	previousOutputs := txscript.NewMultiPrevOutFetcher(nil)
 	var ownInputs []int
+	var inputTotal btcutil.Amount
 	hasTaproot := false
 	for index, txIn := range tx.TxIn {
 		output, err := dbTx.KnownOutput(txIn.PreviousOutPoint)
@@ -66,12 +68,25 @@ func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.M
 		if output == nil {
 			continue
 		}
+		if err := transactions.addAmount(&inputTotal, output.Value); err != nil {
+			return err
+		}
 		ownInputs = append(ownInputs, index)
 		previousOutputs.AddPrevOut(txIn.PreviousOutPoint, output)
 		hasTaproot = hasTaproot || txscript.IsPayToTaproot(output.PkScript)
 	}
 	if len(ownInputs) == 0 {
 		return nil
+	}
+
+	if len(ownInputs) == len(tx.TxIn) {
+		total, err := transactions.outputTotal(tx)
+		if err != nil {
+			return err
+		}
+		if total > inputTotal {
+			return errp.New("transaction outputs exceed wallet inputs")
+		}
 	}
 
 	// Segwit v0 sighashes do not commit to the other inputs' amounts or scripts. Empty scripts

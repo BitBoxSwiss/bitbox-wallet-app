@@ -294,6 +294,7 @@ func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*Spendab
 			return nil, err
 		}
 		result := map[wire.OutPoint]*SpendableOutput{}
+		var available btcutil.Amount
 		for outPoint, txOut := range outputs {
 			spent, err := transactions.isInputSpent(dbTx, outPoint)
 			if err != nil {
@@ -315,6 +316,9 @@ func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*Spendab
 					spendable = allInputsOurs
 				}
 				if spendable {
+					if err := transactions.addAmount(&available, txOut.Value); err != nil {
+						return nil, err
+					}
 					result[outPoint] = &SpendableOutput{
 						TxOut:           txOut,
 						HeaderTimestamp: txInfo.HeaderTimestamp,
@@ -509,17 +513,17 @@ func (transactions *Transactions) getTransactionCached(
 
 	headerTimestamp := transactions.getCachedTimestampAtHeight(height, txInfo.HeaderTimestamp)
 
-	if txInfo.Tx != nil {
-		if err := ensureTxHash(txHash, txInfo.Tx); err != nil {
-			return nil, nil, err
+	tx := txInfo.Tx
+	if tx == nil {
+		tx, err = transactions.blockchain.TransactionGet(txHash)
+		if err != nil {
+			return nil, nil, errp.WithMessage(err, "TransactionGet failed")
 		}
-		return txInfo.Tx, headerTimestamp, nil
-	}
-	tx, err := transactions.blockchain.TransactionGet(txHash)
-	if err != nil {
-		return nil, nil, errp.WithMessage(err, "TransactionGet failed")
 	}
 	if err := ensureTxHash(txHash, tx); err != nil {
+		return nil, nil, err
+	}
+	if _, err := transactions.outputTotal(tx); err != nil {
 		return nil, nil, err
 	}
 	return tx, headerTimestamp, nil
@@ -532,7 +536,7 @@ func (transactions *Transactions) Balance() (*accounts.Balance, error) {
 		if err != nil {
 			return nil, err
 		}
-		var available, incoming int64
+		var available, incoming btcutil.Amount
 		for outPoint, txOut := range outputs {
 			// What is spent can not be available nor incoming.
 			spent, err := transactions.isInputSpent(dbTx, outPoint)
@@ -555,13 +559,15 @@ func (transactions *Transactions) Balance() (*accounts.Balance, error) {
 				}
 				availableOutput = allInputsOurs
 			}
+			total := &incoming
 			if availableOutput {
-				available += txOut.Value
-			} else {
-				incoming += txOut.Value
+				total = &available
+			}
+			if err := transactions.addAmount(total, txOut.Value); err != nil {
+				return nil, err
 			}
 		}
-		return accounts.NewBalance(coin.NewAmountFromInt64(available), coin.NewAmountFromInt64(incoming)), nil
+		return accounts.NewBalance(coin.NewAmountFromInt64(int64(available)), coin.NewAmountFromInt64(int64(incoming))), nil
 	})
 }
 
@@ -588,17 +594,23 @@ func (transactions *Transactions) txInfo(
 			return nil, errp.WithMessage(err, "Output() failed")
 		}
 		if spentOut != nil {
-			sumOurInputs += btcutil.Amount(spentOut.Value)
+			if err := transactions.addAmount(&sumOurInputs, spentOut.Value); err != nil {
+				return nil, err
+			}
 		} else {
 			allInputsOurs = false
 		}
 	}
-	var sumAllOutputs, sumOurReceive, sumOurChange btcutil.Amount
+	sumAllOutputs, err := transactions.outputTotal(txInfo.Tx)
+	if err != nil {
+		return nil, err
+	}
+	// Both wallet subtotals are disjoint subsets of the checked output total.
+	var sumOurReceive, sumOurChange btcutil.Amount
 	receiveAddresses := []accounts.AddressAndAmount{}
 	sendAddresses := []accounts.AddressAndAmount{}
 	allOutputsOurs := true
 	for index, txOut := range txInfo.Tx.TxOut {
-		sumAllOutputs += btcutil.Amount(txOut.Value)
 		output, err := dbTx.Output(wire.OutPoint{
 			Hash:  txInfo.TxHash,
 			Index: uint32(index),
@@ -633,9 +645,13 @@ func (transactions *Transactions) txInfo(
 	var feeP *coin.Amount
 	var feeRatePerKbP *btcutil.Amount
 	if allInputsOurs {
+		if sumAllOutputs > sumOurInputs {
+			return nil, errp.New("transaction outputs exceed wallet inputs")
+		}
 		feeValue := sumOurInputs - sumAllOutputs
 		fee := coin.NewAmountFromInt64(int64(feeValue))
 		feeP = &fee
+		// Even the Litecoin monetary limit times 1000 fits in int64.
 		feeRatePerKb := feeValue * 1000 / btcutil.Amount(vsize)
 		feeRatePerKbP = &feeRatePerKb
 		addresses = sendAddresses

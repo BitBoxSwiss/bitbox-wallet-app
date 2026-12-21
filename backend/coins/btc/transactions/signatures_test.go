@@ -385,3 +385,16 @@ func TestWalletInputSignaturesHighS(t *testing.T) {
 	s.blockchainMock.RegisterTxs(parent, spend)
 	s.updateAddressHistory(address, txHistory(parent, spend))
 }
+
+// A malformed value in one history entry rolls back the entire update, including valid rows.
+func TestHistoryAmountRange(t *testing.T) {
+	s := newSignatureTest(t)
+	address := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+	valid := newTx(chainhash.HashH(nil), 0, address, 100)
+	invalid := newTx(chainhash.HashH(nil), 1, address, -1)
+	s.blockchainMock.RegisterTxs(valid, invalid)
+	require.ErrorContains(t, s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(valid, invalid)), "monetary range")
+	balance, err := s.transactions.Balance()
+	require.NoError(t, err)
+	require.Equal(t, newBalance(0, 0), balance)
+}
