@@ -8,9 +8,12 @@ import (
 	"math/big"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
+	accountsMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/mocks"
+	accountsTypes "github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/addresses"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	blockchainMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain/mocks"
@@ -22,11 +25,14 @@ import (
 	keystoremock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/keystore/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/socksproxy"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
 	"github.com/btcsuite/btcd/btcutil/v2/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -384,6 +390,42 @@ func putWalletTransaction(
 	require.NoError(t, err)
 }
 
+// A warning survives correction of one rejected proof while another rejection is active.
+// Withdrawing the remaining claim removes the last failure.
+func TestHasSPVFailures(t *testing.T) {
+	account := mockUnifiedAccount(t)
+	a := txWithOutputs(wire.NewTxOut(1, []byte{1}))
+	b := txWithOutputs(wire.NewTxOut(2, []byte{2}))
+	putWalletTransaction(t, account, a, 98, nil)
+	putWalletTransaction(t, account, b, 99, nil)
+	assertWarning := func(want bool) {
+		t.Helper()
+		got, err := account.HasSPVFailures()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	setFailed := func(tx *wire.MsgTx, failed bool) {
+		t.Helper()
+		require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+			info, err := db.TxInfo(tx.TxHash())
+			if err != nil {
+				return err
+			}
+			return db.SetInclusion(tx.TxHash(), transactions.Inclusion{BlockHash: info.Inclusion.BlockHash, Failed: failed})
+		}))
+	}
+	assertWarning(false)
+	setFailed(a, true)
+	setFailed(b, true)
+	assertWarning(true)
+	setFailed(a, false)
+	assertWarning(true)
+	require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+		return db.PutTx(b.TxHash(), b, 0)
+	}))
+	assertWarning(false)
+}
+
 // A confirmed transaction only attributes use to scripts it actually touches. Pending
 // payments and an unrelated address listed by the server do not become used addresses.
 func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
@@ -598,5 +640,59 @@ func TestSignBTCMessageForAddressEdgeCases(t *testing.T) {
 		_, _, err := account.SignBTCMessageForAddress("nonexistent-hash", "Hello")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "not found")
+	})
+}
+
+// A rejected proof must refresh the banner before an unrelated subscription
+// finishes, without announcing that the whole account is synced.
+func TestRejectedProofDuringSync(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := mockAccount(t, nil)
+		notifier := &accountsMock.Notifier{}
+		notifier.On("Put", mock.Anything).Return(nil)
+		account.Config().GetNotifier = func(signing.Configurations) accounts.Notifier { return notifier }
+		chain := &headersMock.Interface{}
+		chain.On("SubscribeEvent", mock.Anything).Return(func() {})
+		chain.On("VerifiedHeaderByHeight", 10).Return(&wire.BlockHeader{}, 20, nil)
+		peer := &blockchainMock.BlockchainMock{}
+		account.coin.initialized = true
+		account.coin.headers = chain
+		account.coin.blockchain = peer
+		var finish func()
+		peer.MockScriptHashSubscribe = func(begin func() func(), _ blockchain.ScriptHashHex, _ func(string)) {
+			if finish == nil {
+				finish = begin()
+			}
+		}
+		require.NoError(t, account.Initialize())
+		defer account.Close()
+		synctest.Wait()
+		var refresh, synced bool
+		account.Observe(func(event observable.Event) {
+			switch accountsTypes.Event(event.Subject) {
+			case accountsTypes.EventSPVStatusChanged:
+				refresh = true
+			case accountsTypes.EventSyncDone:
+				synced = true
+			}
+		})
+		unused, err := account.subaccounts[0].receiveAddresses.GetUnused()
+		require.NoError(t, err)
+		tx := txWithOutputs(wire.NewTxOut(100, unused[0].PubkeyScript()))
+		peer.MockTransactionGet = func(chainhash.Hash) (*wire.MsgTx, error) { return tx, nil }
+		peer.MockGetMerkle = func(chainhash.Hash, int) (*blockchain.GetMerkleResult, error) {
+			return nil, blockchain.ErrInvalidMerkleProof
+		}
+		history := blockchain.TxHistory{{TXHash: blockchain.TXHash(tx.TxHash()), Height: 10}}
+		require.NoError(t, account.transactions.UpdateAddressHistory(unused[0].PubkeyScriptHashHex(), history))
+		synctest.Wait()
+		failed, err := account.HasSPVFailures()
+		require.NoError(t, err)
+		require.True(t, failed)
+		require.True(t, refresh)
+		require.False(t, synced)
+		finish()
+		synctest.Wait()
+		require.True(t, synced)
 	})
 }

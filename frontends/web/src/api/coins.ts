@@ -5,6 +5,7 @@ import type { TNativeCoinUnit } from './account';
 import type { TUnsubscribe } from '@/utils/transport-common';
 import { subscribeEndpoint, TSubscriptionCallback } from './subscribe';
 import { apiPost, apiGet } from '@/utils/request';
+import { apiSubscribe } from '@/utils/event';
 
 export type BtcUnit = 'default' | 'sat';
 
@@ -139,3 +140,10 @@ export type TCoin = {
 export const getSupportedCoins = (): Promise<TCoin[]> => {
   return apiGet('supported-coins');
 };
+
+type TSPVStatus = { success: true; hasVerificationFailures: boolean } | { success: false; errorMessage: string };
+
+export const getSPVStatus = (): Promise<TSPVStatus> => apiGet('spv/status');
+
+export const subscribeSPVStatus = (cb: () => void): TUnsubscribe =>
+  apiSubscribe('spv/status', cb);
