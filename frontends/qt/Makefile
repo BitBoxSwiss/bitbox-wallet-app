@@ -69,6 +69,7 @@ osx:
 	cp resources/MacOS/Info.plist build/osx/BitBox.app/Contents/
 	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(APP_VERSION)" build/osx/BitBox.app/Contents/Info.plist
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(APP_VERSION)" build/osx/BitBox.app/Contents/Info.plist
+	/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string $(MACOS_MIN_VERSION)" build/osx/BitBox.app/Contents/Info.plist
 	mkdir -p build/osx/BitBox.app/Contents/Resources
 	cp resources/MacOS/icon.icns build/osx/BitBox.app/Contents/Resources/
 	cp resources/MacOS/Assets.car build/osx/BitBox.app/Contents/Resources/

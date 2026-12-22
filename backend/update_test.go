@@ -4,16 +4,123 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/appupdate"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/versioninfo"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable/action"
+	"github.com/BitBoxSwiss/bitbox02-api-go/util/semver"
 	"github.com/stretchr/testify/require"
 )
+
+const releaseURL = "https://github.com/BitBoxSwiss/app/releases/download/"
+
+// A newer installer alone is silent. An override changes the notification and
+// release notes only on the target platform. Installer URLs stay in the backend.
+func TestUpdateFile(t *testing.T) {
+	const dmg = releaseURL + "v4.54.1/Wallet.dmg"
+	const exe = releaseURL + "v4.54.2/Setup.exe"
+	const feed = `{
+		"current": "9.0.0", "version": "4.54.0", "description": "General",
+		"downloads": {"macos": "` + dmg + `"},
+		"platformOverrides": {"windows": {
+			"version": "4.54.1", "description": "Fix", "descriptionTranslations": {"de": "Korrektur"},
+			"url": "` + exe + `"
+		}}
+	}`
+	general := semver.NewSemVer(4, 54, 0)
+	update, err := decodeUpdateFileForPlatform(strings.NewReader(feed), "windows", general)
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	require.Equal(t, appupdate.DownloadURLs{Windows: exe}, update.downloads)
+	data, err := json.Marshal(update)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"current": "4.54.0", "version": "4.54.1",
+		"description": "Fix", "descriptionTranslations": {"de": "Korrektur"}
+	}`, string(data))
+
+	update, err = decodeUpdateFileForPlatform(strings.NewReader(feed), "darwin", semver.NewSemVer(4, 53, 0))
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	require.Equal(t, general, update.NewVersion)
+	require.Equal(t, dmg, update.downloads.MacOS)
+	update, err = decodeUpdateFileForPlatform(strings.NewReader(feed), "darwin", general)
+	require.NoError(t, err)
+	require.Nil(t, update)
+}
+
+// Only an applicable override may affect the check. Ignore malformed metadata
+// for other platforms, superseded releases and already installed versions.
+func TestUpdateFileOverrides(t *testing.T) {
+	const dmg = releaseURL + "v4.54.2/App.dmg"
+	const feed = `{
+		"version": "4.54.1", "descriptionTranslations": {"de": "Allgemein"},
+		"platformOverrides": {
+			"macos": {"version": "4.54.2", "url": "` + dmg + `"},
+			"windows": {"version": "4.54.2", "url": 42},
+			"linux": {"version": "4.54.0", "descriptionTranslations": false}
+		}
+	}`
+	installed := semver.NewSemVer(4, 53, 0)
+	update, err := decodeUpdateFileForPlatform(strings.NewReader(feed), "darwin", installed)
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	require.Equal(t, dmg, update.downloads.MacOS)
+	require.Empty(t, update.DescriptionTranslations)
+
+	update, err = decodeUpdateFileForPlatform(strings.NewReader(feed), "linux", installed)
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	require.Equal(t, "4.54.1", update.NewVersion.String())
+	_, err = decodeUpdateFileForPlatform(strings.NewReader(feed), "windows", installed)
+	require.Error(t, err)
+	update, err = decodeUpdateFileForPlatform(strings.NewReader(feed), "windows", semver.NewSemVer(4, 54, 2))
+	require.NoError(t, err)
+	require.Nil(t, update)
+}
+
+// Each platform checks and keeps only its own installer URL, so a mistake in another
+// platform's URL cannot withhold the announcement.
+func TestUpdateFileOtherPlatformDownloads(t *testing.T) {
+	const exe = releaseURL + "v4.54.0/Setup.exe"
+	const feed = `{"version": "4.54.0", "downloads": {"macos": "invalid", "windows": "` + exe + `"}}`
+	installed := semver.NewSemVer(4, 53, 0)
+	for goos, want := range map[string]appupdate.DownloadURLs{"windows": {Windows: exe}, "linux": {}} {
+		update, err := decodeUpdateFileForPlatform(strings.NewReader(feed), goos, installed)
+		require.NoError(t, err, goos)
+		require.NotNil(t, update, goos)
+		require.Equal(t, want, update.downloads, goos)
+	}
+	_, err := decodeUpdateFileForPlatform(strings.NewReader(feed), "darwin", installed)
+	require.Error(t, err)
+}
+
+// Reject malformed announcements and mismatched installers. A valid announcement
+// without a download is still visible, but cannot start a native installation.
+func TestUpdateFileValidation(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `{"version":"65536.0.0"}`, `{"version":"4.054.0"}`,
+		`{"version":"4.54.0","downloads":{"windows":"invalid"}}`,
+		`{"version":"4.54.0","platformOverrides":{"windows":{"version":42}}}`,
+		`{"version":"4.54.0","platformOverrides":{"windows":{"version":"4.54.1","url":"` + releaseURL + `v4.54.0/Setup.exe"}}}`,
+	} {
+		_, err := decodeUpdateFileForPlatform(strings.NewReader(body), "windows", semver.NewSemVer(4, 53, 0))
+		require.Error(t, err, body)
+	}
+	update, err := decodeUpdateFileForPlatform(strings.NewReader(`{"version":"10.2.3"}`), "windows", versioninfo.Version)
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	_, err = update.Download(t.Context(), appupdate.NewDownloader(http.DefaultClient, "test"), appupdate.PackageWindows, t.TempDir())
+	require.Error(t, err)
+}
 
 func TestUpdateCheckerRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
