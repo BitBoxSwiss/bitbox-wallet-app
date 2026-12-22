@@ -147,37 +147,79 @@ func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*Spendab
 	return outputs, err
 }
 
-// removeTxForAddress removes the address association for a transaction.
-// It returns true if the transaction was removed from the wallet index entirely, so notifier
-// cleanup can happen after the DB update succeeds.
-func (transactions *Transactions) removeTxForAddress(
-	dbTx DBTxInterface, scriptHashHex blockchain.ScriptHashHex, txHash chainhash.Hash) (bool, error) {
-	transactions.log.Debug("Remove transaction for address")
-	txInfo, err := dbTx.TxInfo(txHash)
-	if err != nil {
-		return false, errp.WithMessage(err, "failed to retrieve tx info")
-	}
-	if txInfo.Tx == nil {
-		// Not yet indexed.
-		transactions.log.Debug("Transaction hash not listed")
-		return false, nil
-	}
+// A history update reads other addresses only when their confirmation
+// claims conflict. Transactions sharing an address reuse its indexed history.
+type historyUpdate struct {
+	db      DBTxInterface
+	address blockchain.ScriptHashHex
+	others  map[string]map[chainhash.Hash]*blockchain.TxInfo
+}
 
-	transactions.log.Debug("Deleting transaction address")
-	empty, err := dbTx.RemoveAddressFromTx(txHash, scriptHashHex)
-	if err != nil {
+func (u *historyUpdate) otherReport(address string, hash chainhash.Hash) (*blockchain.TxInfo, error) {
+	if u.others[address] == nil {
+		history, err := u.db.AddressHistory(blockchain.ScriptHashHex(address))
+		if err != nil {
+			return nil, err
+		}
+		entries := make(map[chainhash.Hash]*blockchain.TxInfo, len(history))
+		for _, entry := range history {
+			entries[entry.TXHash.Hash()] = entry
+		}
+		u.others[address] = entries
+	}
+	return u.others[address][hash], nil
+}
+
+// putTx applies one address's report, or nil when the address drops the transaction.
+// Keep a reported height while any history still claims it. Even a verified
+// payment needs that height if a reorg invalidates the proof. Once the last
+// claim is gone, check the highest remaining reported height.
+func (u *historyUpdate) putTx(info *DBTxInfo, report *blockchain.TxInfo) error {
+	if info.Height > 0 && info.Inclusion != nil {
+		if report != nil && report.Height == info.Height {
+			return nil
+		}
+		for other := range info.Addresses {
+			if other == string(u.address) {
+				continue
+			}
+			entry, err := u.otherReport(other, info.TxHash)
+			if err != nil {
+				return err
+			}
+			if entry == nil {
+				continue
+			}
+			if entry.Height == info.Height {
+				return nil
+			}
+			if report == nil || entry.Height > report.Height {
+				report = entry
+			}
+		}
+	}
+	if report == nil {
+		return nil
+	}
+	return u.db.PutTx(info.TxHash, info.Tx, report.Height)
+}
+
+// remove drops the address association and reports whether to clear the
+// notification after the DB update commits.
+func (u *historyUpdate) remove(hash chainhash.Hash) (bool, error) {
+	info, err := u.db.RemoveAddressFromTx(hash, u.address)
+	if err != nil || info == nil {
 		return false, errp.WithMessage(err, "failed to remove address from tx")
 	}
-	if !empty {
-		return false, nil
+	if len(info.Addresses) != 0 {
+		return false, u.putTx(info, nil)
 	}
 	// A withdrawal cannot undo a verified spend. Recheck a legacy proof
 	// at its recorded height while its inputs remain reserved.
-	proof := txInfo.Inclusion
-	if txInfo.LegacyHeight > 0 || proof != nil && proof.BlockHash != nil && !proof.Failed {
-		return false, dbTx.PutTx(txHash, txInfo.Tx, 0)
+	if info.LegacyHeight > 0 || info.Inclusion.HasProof() {
+		return false, u.db.PutTx(hash, info.Tx, 0)
 	}
-	return true, dbTx.DeleteTx(txHash)
+	return true, u.db.DeleteTx(hash)
 }
 
 // UpdateAddressHistory should be called when initializing a wallet address, or when the history of
@@ -188,34 +230,40 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 		transactions.log.Debug("UpdateAddressHistory after the instance was closed")
 		return nil
 	}
-	var txsToNotify []chainhash.Hash
 	var historyChanged bool
-	var txsToDeleteFromNotifier []chainhash.Hash
+	var removed []chainhash.Hash
 	err := DBUpdate(transactions.db, func(dbTx DBTxInterface) error {
-		txsSet := map[chainhash.Hash]struct{}{}
-		for _, txInfo := range txs {
-			txsSet[txInfo.TXHash.Hash()] = struct{}{}
+		// Track the previous report for each incoming transaction. A nil
+		// entry means it was absent from the last history.
+		previous := make(map[chainhash.Hash]*blockchain.TxInfo, len(txs))
+		for _, report := range txs {
+			previous[report.TXHash.Hash()] = nil
 		}
-		if len(txsSet) != len(txs) {
+		if len(previous) != len(txs) {
 			return errp.New("duplicate tx ids in address history returned by server")
 		}
 		previousHistory, err := dbTx.AddressHistory(scriptHashHex)
 		if err != nil {
 			return err
 		}
-		previousTxs := make(map[chainhash.Hash]int, len(previousHistory))
+		update := &historyUpdate{
+			db:      dbTx,
+			address: scriptHashHex,
+			others:  make(map[string]map[chainhash.Hash]*blockchain.TxInfo),
+		}
 		for _, entry := range previousHistory {
-			previousTxs[entry.TXHash.Hash()] = entry.Height
-			if _, txOK := txsSet[entry.TXHash.Hash()]; txOK {
+			hash := entry.TXHash.Hash()
+			if _, present := previous[hash]; present {
+				previous[hash] = entry
 				continue
 			}
 			historyChanged = true
-			removed, err := transactions.removeTxForAddress(dbTx, scriptHashHex, entry.TXHash.Hash())
+			clearNotification, err := update.remove(hash)
 			if err != nil {
 				return err
 			}
-			if removed {
-				txsToDeleteFromNotifier = append(txsToDeleteFromNotifier, entry.TXHash.Hash())
+			if clearNotification {
+				removed = append(removed, hash)
 			}
 		}
 
@@ -224,27 +272,25 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 		}
 		txsToCheck := map[chainhash.Hash]*wire.MsgTx{}
 		newOutputs := map[wire.OutPoint]struct{}{}
-		for _, txInfo := range txs {
-			txHash := txInfo.TXHash.Hash()
-			height := txInfo.Height
-			txsToNotify = append(txsToNotify, txHash)
-			previousHeight, existed := previousTxs[txHash]
-			if existed && previousHeight == height {
+		for _, report := range txs {
+			txHash := report.TXHash.Hash()
+			prior := previous[txHash]
+			if prior != nil && prior.Height == report.Height {
 				// History and its indexes were committed atomically for this address.
 				continue
 			}
 			historyChanged = true
-			tx, err := transactions.getTransactionCached(dbTx, txHash)
+			info, err := transactions.getTransactionCached(dbTx, txHash)
 			if err != nil {
 				return err
 			}
-			if err := dbTx.PutTx(txHash, tx, height); err != nil {
+			if err := update.putTx(info, report); err != nil {
 				return err
 			}
 			if err := dbTx.AddAddressToTx(txHash, scriptHashHex); err != nil {
 				return err
 			}
-			for index, txOut := range tx.TxOut {
+			for index, txOut := range info.Tx.TxOut {
 				if getScriptHashHex(txOut) != scriptHashHex {
 					continue
 				}
@@ -262,8 +308,8 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 			}
 			// Existing entries are only rechecked when a newly discovered wallet output
 			// reveals an owned input. There is no retroactive validation of cached history.
-			if !existed {
-				txsToCheck[txHash] = tx
+			if prior == nil {
+				txsToCheck[txHash] = info.Tx
 			}
 		}
 		// Resolve ownership after indexing the whole history, since parents and children can
@@ -273,13 +319,13 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 	if err != nil {
 		return errp.WithMessage(err, "failed to update address history")
 	}
-	for _, txHash := range txsToDeleteFromNotifier {
+	for _, txHash := range removed {
 		if err := transactions.notifier.Delete(txHash[:]); err != nil {
 			transactions.log.WithError(err).Error("Failed notifier.Delete")
 		}
 	}
-	for _, txHash := range txsToNotify {
-		if err := transactions.notifier.Put(txHash[:]); err != nil {
+	for _, report := range txs {
+		if err := transactions.notifier.Put(report.TXHash[:]); err != nil {
 			transactions.log.WithError(err).Error("Failed notifier.Put")
 		}
 	}
@@ -292,26 +338,25 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 func (transactions *Transactions) getTransactionCached(
 	dbTx DBTxInterface,
 	txHash chainhash.Hash,
-) (*wire.MsgTx, error) {
+) (*DBTxInfo, error) {
 	txInfo, err := dbTx.TxInfo(txHash)
 	if err != nil {
 		return nil, errp.WithMessage(err, "failed to retrieve transaction info")
 	}
 
-	tx := txInfo.Tx
-	if tx == nil {
-		tx, err = transactions.blockchain.TransactionGet(txHash)
+	if txInfo.Tx == nil {
+		txInfo.Tx, err = transactions.blockchain.TransactionGet(txHash)
 		if err != nil {
 			return nil, errp.WithMessage(err, "TransactionGet failed")
 		}
 	}
-	if err := ensureTxHash(txHash, tx); err != nil {
+	if err := ensureTxHash(txHash, txInfo.Tx); err != nil {
 		return nil, err
 	}
-	if _, err := transactions.outputTotal(tx); err != nil {
+	if _, err := transactions.outputTotal(txInfo.Tx); err != nil {
 		return nil, err
 	}
-	return tx, nil
+	return txInfo, nil
 }
 
 // Balance computes the confirmed and unconfirmed balance of the account.

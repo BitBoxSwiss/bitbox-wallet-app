@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/addresses"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	bm "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/db/transactionsdb"
@@ -18,8 +19,115 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
+
+// One address cannot cancel a pending proof or hide its rejection while another
+// still claims that height. Dropping or correcting the last claim allows recovery.
+func TestConflictingAddressHeights(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSignatureTest(t)
+		a := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+		b := signingAddress(t, signing.ScriptTypeP2WPKH, 1)
+		payment := newTx(chainhash.HashH(nil), 0, a, 1000)
+		payment.AddTxOut(wire.NewTxOut(2000, b.PubkeyScript()))
+		hash := payment.TxHash()
+		s.blockchainMock.RegisterTxs(payment)
+		s.notifierMock.On("Put", mock.Anything).Return(nil)
+		s.blockAt(5, payment)
+		s.blockAt(10)
+		release := make(chan time.Time)
+		s.blockchainMock.On("GetMerkle", hash, 10).WaitUntil(release).Return(nil, blockchain.ErrInvalidMerkleProof)
+
+		update := func(address *addresses.AccountAddress, history blockchain.TxHistory) {
+			t.Helper()
+			require.NoError(t, s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), history))
+			synctest.Wait()
+		}
+		check := func(status accounts.SPVStatus, balance *accounts.Balance) {
+			t.Helper()
+			rows := walletHistory(t, s.transactions)
+			require.Len(t, rows, 1)
+			require.Equal(t, status, rows[0].SPVStatus)
+			warnings, err := transactions.DBView(s.db, transactions.DBTxInterface.SPVWarningCandidates)
+			require.NoError(t, err)
+			require.Equal(t, status == accounts.SPVFailed, len(warnings) > 0)
+			got, err := s.transactions.Balance()
+			require.NoError(t, err)
+			require.Equal(t, balance, got)
+		}
+		claim := blockchain.TxHistory{{TXHash: blockchain.TXHash(hash), Height: 10}}
+		mempool := txHistory(payment)
+		update(a, claim)
+		update(b, mempool)
+		close(release)
+		synctest.Wait()
+		check(accounts.SPVFailed, newBalance(0, 0))
+
+		update(b, nil)
+		check(accounts.SPVFailed, newBalance(0, 0))
+		update(b, claim)
+		update(b, mempool)
+		check(accounts.SPVFailed, newBalance(0, 0))
+		update(a, nil)
+		check(accounts.SPVUnconfirmed, newBalance(0, 3000))
+
+		update(a, claim)
+		update(b, blockchain.TxHistory{{TXHash: blockchain.TXHash(hash), Height: 5}})
+		check(accounts.SPVFailed, newBalance(0, 0))
+		update(a, mempool)
+		check(accounts.SPVVerified, newBalance(3000, 0))
+	})
+}
+
+// A mempool report from one address cannot mask the other address's confirmation
+// across a reorg. Recheck the claim regardless of which notification arrives first.
+func TestConflictingAddressHeightsOnReorg(t *testing.T) {
+	for _, mempoolFirst := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			a := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+			b := signingAddress(t, signing.ScriptTypeP2WPKH, 1)
+			payment := newTx(chainhash.HashH(nil), 0, a, 1000)
+			payment.AddTxOut(wire.NewTxOut(2000, b.PubkeyScript()))
+			block, proof := paymentBlock(10, payment.TxHash())
+			c := &testChain{tip: 12, blocks: map[int]*wire.BlockHeader{10: block}}
+			peer := &bm.BlockchainMock{
+				MockTransactionGet: func(chainhash.Hash) (*wire.MsgTx, error) { return payment, nil },
+				MockGetMerkle:      func(chainhash.Hash, int) (*blockchain.GetMerkleResult, error) { return proof, nil },
+			}
+			w, closeWallet := openSPVWallet(t, filepath.Join(t.TempDir(), "wallet.db"), c, peer)
+			defer closeWallet()
+			update := func(address *addresses.AccountAddress, height int) {
+				t.Helper()
+				history := txHistory(payment)
+				history[0].Height = height
+				require.NoError(t, w.UpdateAddressHistory(address.PubkeyScriptHashHex(), history))
+				synctest.Wait()
+			}
+			update(a, 10)
+			update(b, 10)
+			require.Equal(t, accounts.SPVVerified, walletHistory(t, w)[0].SPVStatus)
+			if mempoolFirst {
+				update(b, 0)
+			}
+			c.blocks[10] = &wire.BlockHeader{}
+			c.onEvent(headers.EventReorg)
+			synctest.Wait()
+			if !mempoolFirst {
+				update(b, 0)
+			}
+			history := walletHistory(t, w)
+			require.Equal(t, accounts.SPVFailed, history[0].SPVStatus)
+			require.True(t, history.VerificationIncomplete())
+
+			c.blocks[10] = block
+			c.onEvent(headers.EventReorg)
+			synctest.Wait()
+			require.Equal(t, accounts.SPVVerified, walletHistory(t, w)[0].SPVStatus)
+		})
+	}
+}
 
 // A verified local spend releases its input only after both history removal and
 // loss of its active block on reorg, in either order.

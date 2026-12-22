@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -59,7 +60,7 @@ func migrateSPV(db *bbolt.Tx) error {
 	if err != nil {
 		return err
 	}
-	const version = 3
+	const version = 4
 	key := []byte("spvMigrated")
 	if v := config.Get(key); len(v) > 0 && v[0] >= version {
 		return nil
@@ -78,6 +79,7 @@ func migrateSPV(db *bbolt.Tx) error {
 	// Decide from the original records before changing any of them. A pending
 	// or unverified spend reserves its inputs but cannot settle its parents.
 	unresolved := make(map[chainhash.Hash]bool)
+	checkHistories := make(map[string]bool)
 	for _, hash := range hashes {
 		info, err := tx.TxInfo(hash)
 		if err != nil {
@@ -88,6 +90,11 @@ func migrateSPV(db *bbolt.Tx) error {
 		}
 		if err := tx.indexInputs(hash, info.Tx); err != nil {
 			return err
+		}
+		// Older wallets cached the last address's report. A mempool entry
+		// could mask another address's confirmation for the same payment.
+		if info.Height <= 0 && len(info.Addresses) > 1 {
+			maps.Copy(checkHistories, info.Addresses)
 		}
 		verified := info.LegacyHeight > 0
 		if proof := info.Inclusion; proof != nil {
@@ -103,15 +110,31 @@ func migrateSPV(db *bbolt.Tx) error {
 			}
 		}
 	}
+	// Read each affected history once, even when several payments share it.
+	heights := make(map[chainhash.Hash]int)
+	for address := range checkHistories {
+		history, err := tx.AddressHistory(blockchain.ScriptHashHex(address))
+		if err != nil {
+			return err
+		}
+		for _, entry := range history {
+			hash := entry.TXHash.Hash()
+			heights[hash] = max(heights[hash], entry.Height)
+		}
+	}
 	for _, hash := range hashes {
 		info, err := tx.TxInfo(hash)
 		if err != nil {
 			return err
 		}
-		if info.Inclusion != nil || info.Tx == nil {
+		if info.Tx == nil {
 			continue
 		}
-		if unresolved[hash] || tx.hasUnspentOutput(info) {
+		if info.Height <= 0 && heights[hash] > 0 {
+			if err := tx.putTx(info, info.Tx, heights[hash]); err != nil {
+				return err
+			}
+		} else if info.Inclusion == nil && (unresolved[hash] || tx.hasUnspentOutput(info)) {
 			if err := tx.requireProof(info); err != nil {
 				return err
 			}
@@ -462,13 +485,13 @@ func (tx *Tx) AddAddressToTx(txHash chainhash.Hash, scriptHashHex blockchain.Scr
 }
 
 // RemoveAddressFromTx implements transactions.DBTxInterface.
-func (tx *Tx) RemoveAddressFromTx(txHash chainhash.Hash, scriptHashHex blockchain.ScriptHashHex) (bool, error) {
-	var empty bool
-	err := tx.modifyTx(txHash[:], func(walletTx *transactions.DBTxInfo) {
-		delete(walletTx.Addresses, string(scriptHashHex))
-		empty = len(walletTx.Addresses) == 0
-	})
-	return empty, err
+func (tx *Tx) RemoveAddressFromTx(hash chainhash.Hash, address blockchain.ScriptHashHex) (*transactions.DBTxInfo, error) {
+	info, err := tx.TxInfo(hash)
+	if err != nil || info.Tx == nil {
+		return nil, err
+	}
+	delete(info.Addresses, string(address))
+	return info, writeJSON(tx.tx.Bucket([]byte(bucketTransactionsKey)), hash[:], info)
 }
 
 func getTransactions(bucket *bbolt.Bucket) ([]chainhash.Hash, error) {

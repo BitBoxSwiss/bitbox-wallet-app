@@ -108,7 +108,8 @@ type DBTxInterface interface {
 
 	// AddAddressToTx adds an address associated with a transaction. Retrieve them with `TxInfo()`.
 	AddAddressToTx(chainhash.Hash, blockchain.ScriptHashHex) error
-	RemoveAddressFromTx(chainhash.Hash, blockchain.ScriptHashHex) (bool, error)
+	// RemoveAddressFromTx returns the remaining record, or nil for an unknown transaction.
+	RemoveAddressFromTx(chainhash.Hash, blockchain.ScriptHashHex) (*DBTxInfo, error)
 
 	// TxInfo returns a record with a nil Tx when the transaction is unknown.
 	TxInfo(chainhash.Hash) (*DBTxInfo, error)

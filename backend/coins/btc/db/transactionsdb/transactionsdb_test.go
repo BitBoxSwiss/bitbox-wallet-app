@@ -769,3 +769,34 @@ func TestMigrateSpenders(t *testing.T) {
 		require.ElementsMatch(t, append(want, op.Hash), pending)
 	})
 }
+
+// A cached mempool report must not mask a confirmation from another address.
+// Recover the highest claim both on first upgrade and for a previously migrated wallet.
+func TestMigrateConflictingHistories(t *testing.T) {
+	for _, version := range []byte{0, 3} {
+		testTx(func(tx *Tx) {
+			msg := wire.NewMsgTx(wire.TxVersion)
+			msg.AddTxOut(wire.NewTxOut(100, nil))
+			hash := msg.TxHash()
+			if version == 0 {
+				putLegacy(t, tx, msg, 0, false)
+			} else {
+				require.NoError(t, tx.PutTx(hash, msg, 0))
+			}
+			for address, height := range map[blockchain.ScriptHashHex]int{"a": 10, "b": 5, "c": 0} {
+				require.NoError(t, tx.AddAddressToTx(hash, address))
+				history := blockchain.TxHistory{{TXHash: blockchain.TXHash(hash), Height: height}}
+				require.NoError(t, tx.PutAddressHistory(address, history))
+			}
+			config := tx.tx.Bucket([]byte(bucketConfigKey))
+			require.NoError(t, config.Put([]byte("spvMigrated"), []byte{version}))
+			require.NoError(t, migrateSPV(tx.tx))
+			info, err := tx.TxInfo(hash)
+			require.NoError(t, err)
+			require.Equal(t, 10, info.ProofHeight())
+			pending, err := tx.UnverifiedTransactions()
+			require.NoError(t, err)
+			require.Equal(t, []chainhash.Hash{hash}, pending)
+		})
+	}
+}
