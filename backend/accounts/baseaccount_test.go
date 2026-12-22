@@ -15,6 +15,8 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/rates"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
@@ -180,7 +182,7 @@ func TestBaseAccount(t *testing.T) {
 	// Setup export tests
 	export := func(account *BaseAccount, transactions []*TransactionData) string {
 		var result bytes.Buffer
-		require.NoError(t, account.ExportCSV(&result, transactions))
+		require.NoError(t, account.writeCSV(&result, transactions))
 		return result.String()
 	}
 
@@ -188,19 +190,63 @@ func TestBaseAccount(t *testing.T) {
 	fee := coin.NewAmountFromInt64(101)
 	timestamp := time.Date(2020, 2, 30, 16, 44, 20, 0, time.UTC)
 
-	// The CSV labels rows as settled payments. Include proved and historical BTC
-	// transactions, and omit new payments until their proofs are accepted.
+	// Incomplete verification must block the whole export before prompting or touching the
+	// file. Once verified, export both payments privately and omit ordinary unconfirmed payments.
 	t.Run("SPV transaction export", func(t *testing.T) {
-		row := &TransactionData{
-			Type: TxTypeReceive, TxID: "payment",
+		filename := path.Join(t.TempDir(), "history.csv")
+		save, open := cfg.GetSaveFilename, cfg.UnsafeSystemOpen
+		t.Cleanup(func() { cfg.GetSaveFilename, cfg.UnsafeSystemOpen = save, open })
+		var prompted, opened bool
+		cfg.GetSaveFilename = func(string) string {
+			prompted = true
+			return filename
+		}
+		cfg.UnsafeSystemOpen = func(name string) error {
+			require.Equal(t, filename, name)
+			opened = true
+			return nil
+		}
+		payment := &TransactionData{
+			Type: TxTypeReceive, TxID: "payment", Height: 10, SPVStatus: SPVVerified,
 			Addresses: []AddressAndAmount{{Address: "address", Amount: coin.NewAmountFromInt64(123)}},
 		}
-		for _, status := range []SPVStatus{SPVUnconfirmed, SPVAwaiting, SPVFailed} {
-			row.SPVStatus = status
-			require.Equal(t, header, export(account, []*TransactionData{row}))
+		other := &TransactionData{
+			Type: TxTypeReceive, TxID: "other", SPVStatus: SPVAwaiting,
+			Addresses: payment.Addresses,
 		}
-		row.SPVStatus = SPVVerified
-		require.Contains(t, export(account, []*TransactionData{row}), "address,payment")
+		require.ErrorIs(t, account.ExportCSV(OrderedTransactions{other}), ErrTransactionVerificationIncomplete)
+		require.NoFileExists(t, filename)
+		require.NoError(t, os.WriteFile(filename, []byte("existing history"), 0600))
+		require.NoError(t, os.Chmod(filename, 0644))
+		for _, incomplete := range []*TransactionData{
+			other,
+			{SPVStatus: SPVFailed},
+			{SPVStatus: SPVVerified, Height: 11, MissingFunding: true},
+		} {
+			require.ErrorIs(t, account.ExportCSV(OrderedTransactions{incomplete, payment}), ErrTransactionVerificationIncomplete)
+		}
+		require.False(t, prompted)
+		require.False(t, opened)
+		contents, err := os.ReadFile(filename)
+		require.NoError(t, err)
+		require.Equal(t, "existing history", string(contents))
+
+		other.SPVStatus = SPVVerified
+		other.Height = 11
+		unconfirmed := &TransactionData{SPVStatus: SPVUnconfirmed, Addresses: payment.Addresses}
+		require.NoError(t, account.ExportCSV(OrderedTransactions{unconfirmed, other, payment}))
+		require.True(t, opened)
+		info, err := os.Stat(filename)
+		require.NoError(t, err)
+		require.Equal(t, config.PrivateFileMode, info.Mode().Perm())
+		contents, err = os.ReadFile(filename)
+		require.NoError(t, err)
+		require.Equal(t, header+
+			",received,123,satoshi,,,address,other,,,\n"+
+			",received,123,satoshi,,,address,payment,,,\n", string(contents))
+
+		cfg.GetSaveFilename = func(string) string { return "" }
+		require.ErrorIs(t, account.ExportCSV(OrderedTransactions{payment}), errp.ErrUserAbort)
 	})
 
 	t.Run("exportCSV with BTC", func(t *testing.T) {

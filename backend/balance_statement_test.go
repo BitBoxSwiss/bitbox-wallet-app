@@ -754,13 +754,13 @@ func TestStatementNeedsCompleteHistory(t *testing.T) {
 		}}
 		spend.MissingFunding = true
 		_, err := balanceAtSnapshotDate(account, time.Now())
-		require.ErrorIs(t, err, errTransactionVerificationIncomplete)
+		require.ErrorIs(t, err, accounts.ErrTransactionVerificationIncomplete)
 		spend.MissingFunding = false
 		txs = append(txs, receipt)
 		for _, status := range []accounts.SPVStatus{accounts.SPVAwaiting, accounts.SPVFailed} {
 			receipt.SPVStatus = status
 			_, err := balanceAtSnapshotDate(account, time.Now())
-			require.ErrorIs(t, err, errTransactionVerificationIncomplete)
+			require.ErrorIs(t, err, accounts.ErrTransactionVerificationIncomplete)
 		}
 		receipt.Height = 10
 		receipt.Timestamp = &ts

@@ -22,8 +22,6 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 )
 
-const errTransactionVerificationIncomplete errp.ErrorCode = "transactionVerificationIncomplete"
-
 const errSepoliaBalanceStatementUnsupported errp.ErrorCode = "sepoliaBalanceStatementUnsupported"
 
 type statementRow struct {
@@ -227,7 +225,7 @@ func balanceAtSnapshotDate(
 		return coinpkg.Amount{}, err
 	}
 	if txs.VerificationIncomplete() {
-		return coinpkg.Amount{}, errp.WithStack(errTransactionVerificationIncomplete)
+		return coinpkg.Amount{}, errp.WithStack(accounts.ErrTransactionVerificationIncomplete)
 	}
 	// Transactions are ordered newest first, with cumulative balances. The first
 	// confirmed entry at or before the cutoff already includes all earlier transactions.

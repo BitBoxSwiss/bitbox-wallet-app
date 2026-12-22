@@ -75,7 +75,9 @@ export const Info = () => {
     try {
       const exportedResult = await exportAccount(code);
       if (exportedResult !== null && !exportedResult.success) {
-        alertUser(exportedResult.errorMessage);
+        alertUser(exportedResult.errorCode === 'transactionVerificationIncomplete'
+          ? t('accountInfo.exportTransactionsVerificationIncomplete')
+          : exportedResult.errorMessage);
       }
     } catch (error) {
       console.error(error);

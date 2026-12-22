@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/keystore"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/rates"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable/action"
@@ -27,6 +29,8 @@ import (
 const (
 	// ErrSyncInProgress is returned when the initial account sync is still in progress.
 	ErrSyncInProgress errp.ErrorCode = "syncInProgress"
+	// ErrTransactionVerificationIncomplete prevents exporting a partial transaction history.
+	ErrTransactionVerificationIncomplete errp.ErrorCode = "transactionVerificationIncomplete"
 )
 
 // AccountConfig holds account configuration.
@@ -257,8 +261,44 @@ func (account *BaseAccount) TxNote(txID string) string {
 	return account.notes.TxNote(txID)
 }
 
-// ExportCSV implements accounts.Account.
-func (account *BaseAccount) ExportCSV(w io.Writer, transactions []*TransactionData) error {
+// ExportCSV checks the history before asking for a destination or modifying a file.
+func (account *BaseAccount) ExportCSV(transactions OrderedTransactions) error {
+	if transactions.VerificationIncomplete() {
+		return errp.WithStack(ErrTransactionVerificationIncomplete)
+	}
+	exportsDir, err := config.ExportsDir()
+	if err != nil {
+		return err
+	}
+	name := fmt.Sprintf("%s-%s-export.csv", time.Now().Format("2006-01-02-at-15-04-05"), account.config.Code)
+	filename := account.config.GetSaveFilename(filepath.Join(exportsDir, name))
+	if filename == "" {
+		return errp.ErrUserAbort
+	}
+	account.log.Infof("Export transactions to %s.", filename)
+	file, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE, config.PrivateFileMode)
+	if err != nil {
+		return err
+	}
+	if err := config.EnsurePrivateFile(filename); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Truncate(0); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := account.writeCSV(file, transactions); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return account.config.UnsafeSystemOpen(filename)
+}
+
+func (account *BaseAccount) writeCSV(w io.Writer, transactions OrderedTransactions) error {
 	writer := csv.NewWriter(w)
 	err := writer.Write([]string{
 		"Time",
