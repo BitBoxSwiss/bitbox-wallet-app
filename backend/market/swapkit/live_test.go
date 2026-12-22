@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"math/big"
 	"net/http"
 	"os"
@@ -24,14 +23,14 @@ import (
 )
 
 const (
-	swapKitPaymentRequestPubKeyHex = "02bf5740a2b794b33d73358d7313e9cb260058f3ac6c886fcc388d9f3f0b48a90d"
+	swapKitPaymentRequestPubKeyHex = "02442ae21ca5da50d367a4b8bbd64ae71377ae2b4c1ceef8f8ebe43280aa158f17"
 	swapKitProvidersURL            = "https://swapkit.shiftcrypto.io/providers"
 )
 
 var swapKitLiveTestChainIDs = map[coinpkg.Code]string{
 	coinpkg.CodeBTC: "bitcoin",
 	coinpkg.CodeETH: "1",
-	coinpkg.CodeLTC: "bitcoin",
+	coinpkg.CodeLTC: "litecoin",
 }
 
 type swapKitLiveTestCase struct {
@@ -49,10 +48,8 @@ type swapKitProvider struct {
 	EnabledChainIDs []string `json:"enabledChainIds"`
 }
 
-type swapKitNextActionPayload struct {
-	RouteID string `json:"routeId"`
-}
-
+// Live swap payment requests use the quoted route ID, verify with the trusted key,
+// and include a refund to the source address even when the destination differs.
 func TestSwapKitLiveSlip24(t *testing.T) {
 	if os.Getenv("SWAPKIT_LIVE_TEST") != "1" {
 		t.Skip("set SWAPKIT_LIVE_TEST=1 to run the live SwapKit smoke test")
@@ -94,7 +91,7 @@ func TestSwapKitLiveSlip24(t *testing.T) {
 			buyCoin:            newQuoteCoin(coinpkg.CodeETH, "ETH"),
 			sellAmount:         "1000",
 			sourceAddress:      "0x171A32C3Dcbc92fD74026cBA6e3f9cB2c2bb938e",
-			destinationAddress: "0x171A32C3Dcbc92fD74026cBA6e3f9cB2c2bb938e",
+			destinationAddress: "0xa29163852021BF4C139D03Dff59ae763AC73e84e",
 			slip44:             60,
 		},
 		{
@@ -103,7 +100,7 @@ func TestSwapKitLiveSlip24(t *testing.T) {
 			buyCoin:            newQuoteCoin(coinpkg.CodeETH, "ETH"),
 			sellAmount:         "55",
 			sourceAddress:      "0x171A32C3Dcbc92fD74026cBA6e3f9cB2c2bb938e",
-			destinationAddress: "0x171A32C3Dcbc92fD74026cBA6e3f9cB2c2bb938e",
+			destinationAddress: "0xa29163852021BF4C139D03Dff59ae763AC73e84e",
 			slip44:             60,
 		},
 	} {
@@ -181,14 +178,7 @@ func runSwapKitLiveTestCase(t *testing.T, ctx context.Context, httpClient *http.
 	)
 
 	route := quote.Routes[0]
-	require.NotEmpty(t, route.NextActions, "quote route returned no nextActions")
-	action := route.NextActions[0]
-	require.Equal(t, http.MethodPost, action.Method, "nextActions[0].method")
-	require.Equal(t, "/swap", action.URL, "nextActions[0].url")
-
-	var actionPayload swapKitNextActionPayload
-	require.NoError(t, json.Unmarshal(action.Payload, &actionPayload), "decode nextActions[0].payload")
-	require.NotEmpty(t, actionPayload.RouteID, "nextActions[0].payload.routeId is empty")
+	require.NotEmpty(t, route.RouteID, "quote route ID is empty")
 
 	swap, apiError := NewSwap(
 		ctx,
@@ -196,7 +186,7 @@ func runSwapKitLiveTestCase(t *testing.T, ctx context.Context, httpClient *http.
 		string(testCase.sellCoin.Code()),
 		string(testCase.buyCoin.Code()),
 		testCase.sellAmount,
-		actionPayload.RouteID,
+		route.RouteID,
 		testCase.sourceAddress,
 		testCase.destinationAddress,
 	)
@@ -206,6 +196,14 @@ func runSwapKitLiveTestCase(t *testing.T, ctx context.Context, httpClient *http.
 
 	slip24 := swap.PaymentRequest()
 	require.NotNil(t, slip24, "swap response missing meta.slip24: %+v", swap)
+	refundCount := 0
+	for _, memo := range slip24.Memos {
+		if memo.Type == "refund" && memo.Refund != nil {
+			refundCount++
+			require.Equal(t, testCase.sourceAddress, memo.Refund.Address, "refund address")
+		}
+	}
+	require.Equal(t, 1, refundCount, "exactly one refund memo")
 	verifySwapKitSlip24(t, slip24, trustedPubKey, testCase)
 }
 
