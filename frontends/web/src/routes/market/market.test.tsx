@@ -290,6 +290,22 @@ describe('routes/market/market', () => {
     expect(window.location.hash).not.toContain('/market/');
   });
 
+  // Unplugging a remembered wallet must leave the widget even though the account stays visible.
+  it('returns to the Sell tab when a remembered wallet disconnects in Pocket', () => {
+    const checkoutURL = `/market/pocket/sell/${account.code}/CH`;
+    const disconnected = { ...account, keystore: { ...account.keystore, watchonly: true } };
+    const connected = { ...account, keystore: { ...disconnected.keystore, connected: true } };
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter initialEntries={[checkoutURL]}>{children}</MemoryRouter>
+    );
+    const { rerender } = render(<MarketRoute accounts={[connected]}>{null}</MarketRoute>, { wrapper });
+    expect(window.location.hash).toBe(`#${checkoutURL}`);
+
+    rerender(<MarketRoute accounts={[disconnected]}>{null}</MarketRoute>);
+
+    expect(window.location.hash).toBe(`#/market/select/${account.code}?tab=sell`);
+  });
+
   it.each(['', lightningAccount.code])('only offers Spend with a Lightning-only account and enters Bitrefill without a device (code: "%s")', async code => {
     setLightningAccount(lightningAccount);
     renderMarket([], code, 'buy');
