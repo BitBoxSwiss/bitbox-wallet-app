@@ -151,7 +151,7 @@
   position: absolute;
   top: calc(env(safe-area-inset-top, 0px) + 16px);
   left: calc(env(safe-area-inset-left, 0px) + 16px);
-  z-index: 2;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -223,6 +223,17 @@
   padding: 0 var(--space-default);
   color: var(--scan-qr-foreground);
   text-align: center;
+}
+
+.galleryError {
+  --color-default: var(--scan-qr-foreground);
+  --color-warning-background: var(--scan-qr-background);
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 76px);
+  left: var(--space-default);
+  right: var(--space-default);
+  z-index: 3;
+  pointer-events: none;
 }
 
 .processingOverlay {
