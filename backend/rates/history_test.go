@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -308,6 +309,7 @@ func BenchmarkLoadHistoryBucket(b *testing.B) {
 	}
 }
 
+// Latest timestamps select each pair's last quote and the oldest latest quote across active fiat histories.
 func TestHistoryLatestTimestampCoin(t *testing.T) {
 	updater := NewRateUpdater(nil, "/dev/null") // don't need to make HTTP requests or load DB
 	defer updater.Stop()
@@ -324,8 +326,71 @@ func TestHistoryLatestTimestampCoin(t *testing.T) {
 			{value: 5, timestamp: time.Date(2020, 9, 3, 0, 0, 0, 0, time.UTC)},
 		},
 	}
+	assert.Equal(t, time.Date(2020, 9, 4, 0, 0, 0, 0, time.UTC), updater.HistoryLatestTimestamp("btc", "USD"))
+	assert.Equal(t, time.Date(2020, 9, 3, 0, 0, 0, 0, time.UTC), updater.HistoryLatestTimestamp("btc", "EUR"))
+	assert.Equal(t, time.Time{}, updater.HistoryLatestTimestamp("eth", "USD"))
 	assert.Equal(t, time.Time{}, updater.HistoryLatestTimestampCoin("eth"))
 	assert.Equal(t,
 		time.Date(2020, 9, 3, 0, 0, 0, 0, time.UTC),
 		updater.HistoryLatestTimestampCoin("btc"))
+
+	// An active currency with no quotes prevents reporting complete historical coverage.
+	updater.history["btcEUR"] = nil
+	assert.Equal(t, time.Time{}, updater.HistoryLatestTimestamp("btc", "EUR"))
+	assert.Equal(t, time.Time{}, updater.HistoryLatestTimestampCoin("btc"))
+}
+
+// The lock-aware lookup must finish under an existing read lock even when a writer is queued.
+func TestHistoryLatestTimestampLockedWithPendingWriter(t *testing.T) {
+	want := time.Date(2020, 9, 4, 0, 0, 0, 0, time.UTC)
+	updater := &RateUpdater{history: map[string][]exchangeRate{
+		"btcUSD": {{timestamp: want}},
+	}}
+	updater.historyMu.RLock()
+	writerDone := make(chan struct{})
+	var readerDone chan struct{}
+	t.Cleanup(func() {
+		updater.historyMu.RUnlock()
+		select {
+		case <-writerDone:
+		case <-time.After(time.Second):
+			t.Error("history writer did not finish after releasing the read lock")
+		}
+		if readerDone != nil {
+			select {
+			case <-readerDone:
+			case <-time.After(time.Second):
+				t.Error("history reader did not finish after releasing the read lock")
+			}
+		}
+	})
+	go func() {
+		updater.historyMu.Lock()
+		updater.history["btcUSD"] = append(updater.history["btcUSD"], exchangeRate{timestamp: want.Add(time.Hour)})
+		updater.historyMu.Unlock()
+		close(writerDone)
+	}()
+
+	// Our read lock prevents writer ownership, so a failed probe establishes that the writer is queued.
+	deadline := time.Now().Add(time.Second)
+	for updater.historyMu.TryRLock() {
+		updater.historyMu.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("history writer did not queue")
+		}
+		runtime.Gosched()
+	}
+
+	readerDone = make(chan struct{})
+	var got time.Time
+	go func() {
+		got = updater.historyLatestTimestampLocked("btc", "USD")
+		close(readerDone)
+	}()
+	select {
+	case <-readerDone:
+		require.Equal(t, want, got)
+	case <-time.After(time.Second):
+		t.Fatal("lock-aware lookup blocked behind the queued writer")
+	}
 }

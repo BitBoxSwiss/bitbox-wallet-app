@@ -2,7 +2,7 @@
 
 import { MutableRefObject, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AutoscaleInfoProvider, createChart, IChartApi, LineStyle, ISeriesApi, UTCTimestamp, MouseEventParams, ColorType } from 'lightweight-charts';
+import { AutoscaleInfoProvider, createChart, IChartApi, LineStyle, ISeriesApi, UTCTimestamp, MouseEventParams, ColorType, TickMarkType, Time } from 'lightweight-charts';
 import type { TChartData, TChartTransactionMarkerAmount, TFormattedLineData } from '@/api/account';
 import { Skeleton } from '@/components/skeleton/skeleton';
 import { Amount } from '@/components/amount/amount';
@@ -19,6 +19,7 @@ import { calculateChartValueDifference, getChartVisibleRange } from './chart-ran
 import { Arrow } from '@/components/transactions/components/arrows';
 import type { TChartMarkerData, TMarkerSource } from './chart-markers';
 import { buildChartMarkers } from './chart-markers';
+import { formatChartDate, formatChartTick, getChartDisplayDate } from './chart-date';
 import styles from './chart.module.css';
 
 type TProps = {
@@ -74,10 +75,11 @@ const hiddenTooltipData: TTooltipData = {
 
 const updateRange = (
   chart: MutableRefObject<IChartApi | undefined>,
+  series: MutableRefObject<ISeriesApi<'Area'> | undefined>,
   chartDisplay: TChartDisplay,
   startTimestamp: number | null,
 ) => {
-  if (!chart.current) {
+  if (!chart.current || !series.current?.data().length) {
     return;
   }
 
@@ -87,25 +89,6 @@ const updateRange = (
   } else {
     chart.current.timeScale().fitContent();
   }
-};
-
-const renderDate = (
-  date: number,
-  lang: string,
-  src: string
-) => {
-  return new Date(date).toLocaleString(
-    lang,
-    {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      ...(src === 'hourly' ? {
-        hour: '2-digit',
-        minute: '2-digit',
-      } : null)
-    }
-  );
 };
 
 const autoScaleProvider: AutoscaleInfoProvider = (original) => {
@@ -544,7 +527,7 @@ export const Chart = ({
         visible: hideAmounts ? false : !isMobile,
       },
     });
-    updateRange(chart, chartDisplay, rangeStartTimestamp);
+    updateRange(chart, lineSeries, chartDisplay, rangeStartTimestamp);
     requestAnimationFrame(() => setChartMarkers(source));
   }, [chartDisplay, clearMarkerSnap, hideAmounts, hideTooltip, rangeStartTimestamp, setChartMarkers, source]);
 
@@ -815,8 +798,19 @@ export const Chart = ({
         value: entry.value,
       };
     }
-    chart.current.applyOptions({ timeScale: { timeVisible: source === 'hourly' } });
-    updateRange(chart, chartDisplay, rangeStartTimestamp);
+    chart.current.applyOptions({
+      timeScale: {
+        timeVisible: source === 'hourly',
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType, locale: string) => {
+          if (typeof time !== 'number') {
+            return null;
+          }
+          const date = getChartDisplayDate(time, source, activeChartData.at(-1)?.time);
+          return formatChartTick(date, locale, source, tickMarkType);
+        },
+      },
+    });
+    updateRange(chart, lineSeries, chartDisplay, rangeStartTimestamp);
     const animationFrame = requestAnimationFrame(() => {
       setChartMarkers(source);
       calculateChange();
@@ -937,6 +931,11 @@ export const Chart = ({
     toolTipValue,
     toolTipTime,
   } = tooltipData;
+  const toolTipDate = formatChartDate(
+    getChartDisplayDate(toolTipTime, source, activeChartData.at(-1)?.time),
+    i18n.language,
+    source,
+  );
   const markerTooltipData = (
     tooltipData.markerID
       ? markerDataByID.current[tooltipData.markerID]
@@ -1012,7 +1011,7 @@ export const Chart = ({
             />
           ) : (
             <span className={styles.diffValue}>
-              {renderDate(toolTipTime * 1000, i18n.language, source)}
+              {toolTipDate}
             </span>
           )}
         </div>
@@ -1061,7 +1060,7 @@ export const Chart = ({
                     <span className={styles.toolTipUnit}>{chartFiat}</span>
                   </h2>
                   <span className={styles.toolTipTime}>
-                    {renderDate(toolTipTime * 1000, i18n.language, source)}
+                    {toolTipDate}
                   </span>
                 </>
               )}

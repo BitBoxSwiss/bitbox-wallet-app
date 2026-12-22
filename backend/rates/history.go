@@ -190,17 +190,21 @@ func (updater *RateUpdater) updateHistory(ctx context.Context, coin, fiat string
 	return len(fetchedRates), nil
 }
 
+// historyLatestTimestampLocked must be called with historyMu held.
+func (updater *RateUpdater) historyLatestTimestampLocked(coin, fiat string) time.Time {
+	data := updater.history[coin+fiat]
+	if len(data) == 0 {
+		return time.Time{}
+	}
+	return data[len(data)-1].timestamp
+}
+
 // HistoryLatestTimestamp reports the most recent timestamp at which an exchange rate
 // is available for the given coin/fiat pair.
 func (updater *RateUpdater) HistoryLatestTimestamp(coin, fiat string) time.Time {
-	key := coin + fiat
 	updater.historyMu.RLock()
 	defer updater.historyMu.RUnlock()
-	var t time.Time
-	if n := len(updater.history[key]); n > 0 {
-		t = updater.history[key][n-1].timestamp
-	}
-	return t
+	return updater.historyLatestTimestampLocked(coin, fiat)
 }
 
 // HistoryEarliestTimestamp reports the oldest timestamp at which an exchange rate
@@ -243,7 +247,7 @@ func (updater *RateUpdater) HistoryLatestTimestampCoin(coin string) time.Time {
 			// skipping inactive currencies
 			continue
 		}
-		latest := updater.HistoryLatestTimestamp(coin, fiat)
+		latest := updater.historyLatestTimestampLocked(coin, fiat)
 		if latest.IsZero() {
 			return latest
 		}
