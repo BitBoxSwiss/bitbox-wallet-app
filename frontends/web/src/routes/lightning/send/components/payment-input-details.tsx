@@ -173,6 +173,12 @@ export const LNURLPayRecipientDetails = ({ lnurlPay }: TLNURLPayRecipientDetails
   return (
     <>
       <h1 className={styles.title}>{t('lightning.send.confirm.title')}</h1>
+      {lnurlPay.address && (
+        <div className={styles.info}>
+          <h2 className={styles.label}>{t('lightning.settings.serviceProvider')}</h2>
+          <bdi dir="ltr">{lnurlPay.domain}</bdi>
+        </div>
+      )}
       <div className={styles.info}>
         <h2 className={styles.label}>{t('send.confirm.to')}</h2>
         <LightningContact name={contact?.name} address={lnurlPay.address || lnurlPay.domain} />

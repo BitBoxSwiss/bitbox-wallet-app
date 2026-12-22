@@ -89,6 +89,7 @@ type Lightning struct {
 	backendConfig          *config.Config
 	lightningDirectoryPath string
 	contacts               *Contacts
+	lnurlReviews           lnurlReviews
 	environment            environment
 	getKeystore            func() keystore.Keystore
 	getAccount             func(types.Code) (accounts.Interface, error)
@@ -259,6 +260,7 @@ func (lightning *Lightning) Disconnect() {
 		lightning.synced = false
 	}
 	lightning.setSDKStatus(SDKStatusInactive)
+	lightning.lnurlReviews.clear()
 }
 
 // Deactivate changes the config to inactive, disconnects the instance and deletes its storage folder.

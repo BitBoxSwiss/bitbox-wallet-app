@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -111,6 +110,15 @@ func contactName(contact Contact) string {
 	return contact.Address
 }
 
+// Compare the lookup identities, including contacts stored with a Unicode domain or ₿ prefix.
+func contactIdentity(address string) string {
+	address, err := normalizeLightningAddress(address)
+	if err != nil {
+		return ""
+	}
+	return recipientLower(address)
+}
+
 // List returns a sorted snapshot and optionally matches an address, ignoring casing.
 func (contacts *Contacts) List(address string) (*ContactList, error) {
 	contacts.mu.Lock()
@@ -127,43 +135,17 @@ func (contacts *Contacts) List(address string) (*ContactList, error) {
 		return strings.Compare(a.Address, b.Address)
 	})
 	result := &ContactList{Contacts: entries}
+	identity := contactIdentity(address)
+	if identity == "" {
+		return result, nil
+	}
 	for _, contact := range entries {
-		if strings.EqualFold(contact.Address, strings.TrimSpace(address)) {
+		if contactIdentity(contact.Address) == identity {
 			result.MatchingContactID = &contact.ID
 			break
 		}
 	}
 	return result, nil
-}
-
-func normalizeContactAddress(address string) (string, error) {
-	address = strings.TrimSpace(address)
-
-	// Validate the address.
-	parsed, err := mail.ParseAddress(address)
-	if err != nil || parsed.Address != address {
-		return "", ErrContactInvalidAddress
-	}
-
-	// Reject special characters and whitespace not allowed in contact addresses.
-	if strings.ContainsAny(address, "<>\"()[]:;,\\") ||
-		strings.ContainsFunc(address, unicode.IsSpace) {
-		return "", ErrContactInvalidAddress
-	}
-
-	// Require exactly one @, a non-empty local part, and a domain containing a dot.
-	parts := strings.Split(address, "@")
-	if len(parts) != 2 {
-		return "", ErrContactInvalidAddress
-	}
-
-	local, domain := parts[0], parts[1]
-	if local == "" || domain == "" || !strings.Contains(domain, ".") {
-		return "", ErrContactInvalidAddress
-	}
-
-	// Normalize the domain while preserving the local part's casing.
-	return local + "@" + strings.ToLower(domain), nil
 }
 
 func isPublicContactAddressIP(ip netip.Addr) bool {
@@ -213,11 +195,11 @@ func (lightning *Lightning) validateContactAddress(address string) error {
 	if lightning.socksProxy.GetProxyAddress() != "" {
 		return nil
 	}
-	username, domain, _ := strings.Cut(strings.ToLower(address), "@")
-	endpoint := url.URL{Scheme: "https", Host: domain, Path: "/.well-known/lnurlp/"}
+	username, domain, _ := strings.Cut(recipientLower(address), "@")
+	endpoint := url.URL{Scheme: "https", Host: domain}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String()+url.PathEscape(username), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String()+lnurlAccountPath(username), nil)
 	if err != nil {
 		return nil
 	}
@@ -284,6 +266,11 @@ func (lightning *Lightning) validateContactAddress(address string) error {
 
 // SaveContact checks new or changed addresses before saving a contact.
 func (lightning *Lightning) SaveContact(contact Contact) (*Contact, error) {
+	// Skip the optional lookup for an internationalized host even when storing its ASCII form.
+	_, domain, _ := strings.Cut(strings.TrimSpace(contact.Address), "@")
+	if strings.ContainsFunc(domain, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return lightning.contacts.Save(contact)
+	}
 	return lightning.contacts.save(contact, lightning.validateContactAddress)
 }
 
@@ -293,9 +280,9 @@ func (contacts *Contacts) Save(contact Contact) (*Contact, error) {
 }
 
 func (contacts *Contacts) save(contact Contact, validateAddress func(string) error) (*Contact, error) {
-	address, err := normalizeContactAddress(contact.Address)
+	address, err := normalizeLightningAddress(contact.Address)
 	if err != nil {
-		return nil, err
+		return nil, ErrContactInvalidAddress
 	}
 	contact.Address = address
 	contact.Name = strings.TrimSpace(contact.Name)
@@ -306,19 +293,20 @@ func (contacts *Contacts) save(contact Contact, validateAddress func(string) err
 		return nil, err
 	}
 	index := -1
+	identity := recipientLower(address)
 	for i, entry := range entries {
 		if contact.ID != "" && entry.ID == contact.ID {
 			index = i
 			continue
 		}
-		if strings.EqualFold(entry.Address, contact.Address) {
+		if contactIdentity(entry.Address) == identity {
 			return nil, ErrContactDuplicate
 		}
 	}
 	if contact.ID != "" && index == -1 {
 		return nil, ErrContactNotFound
 	}
-	if validateAddress != nil && (index == -1 || entries[index].Address != contact.Address) {
+	if validateAddress != nil && (index == -1 || contactIdentity(entries[index].Address) != identity) {
 		if err := validateAddress(contact.Address); err != nil {
 			return nil, err
 		}

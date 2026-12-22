@@ -54,3 +54,16 @@ func TestURI(t *testing.T) {
 	lightning.ClearURI(empty.Revision)
 	require.Nil(t, lightning.URI().Input)
 }
+
+// External links carry an offline lookup preview; replacing or clearing a link drops the old host.
+func TestURILookupHost(t *testing.T) {
+	l := &Lightning{}
+	l.HandleURI("lightning:₿Alice@例子。测试")
+	require.Equal(t, "xn--fsqu00a.xn--0zwm56d", l.URI().LookupHost)
+	l.HandleURI("lightning:" + testBolt11Invoice)
+	require.Empty(t, l.URI().LookupHost)
+	l.HandleURI("lightning:lnurlp://example.com/pay")
+	require.Equal(t, "example.com", l.URI().LookupHost)
+	l.ClearURI(l.URI().Revision)
+	require.Empty(t, l.URI().LookupHost)
+}

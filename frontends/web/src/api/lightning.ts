@@ -48,6 +48,7 @@ export type TLightningSDKStatus = 'inactive' | 'initializing' | 'ready' | 'faile
 export type TLightningURI = {
   revision: number;
   input: string | null;
+  lookupHost?: string;
 };
 
 export const getLightningURI = (): Promise<TLightningURI> => apiGet('lightning/uri');
@@ -67,7 +68,7 @@ export type TLightningBolt11Invoice = {
 };
 
 export type TLightningLNURLPay = {
-  input: string;
+  reviewID: string;
   address?: string;
   domain: string;
   description?: string;
