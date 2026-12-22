@@ -53,6 +53,12 @@ func (info *DBTxInfo) ProofHeight() int {
 	return info.LegacyHeight
 }
 
+// Withdrawn reports whether every address history omits the transaction,
+// including the server's mempool reports.
+func (info *DBTxInfo) Withdrawn() bool {
+	return info.Height == 0 && len(info.Addresses) == 0
+}
+
 // AddressScripts derives the script hashes touched by a proved transaction from its bytes
 // and known wallet prevouts. Address history associations alone are supplied by the server.
 func (info *DBTxInfo) AddressScripts(db DBTxInterface) (map[string]bool, error) {
@@ -115,6 +121,8 @@ type DBTxInterface interface {
 
 	// CheckedTransactions lists SPV records bound to a block for reorg reconciliation.
 	CheckedTransactions() ([]chainhash.Hash, error)
+	// SPVWarningCandidates lists rejected proofs and possible withdrawals.
+	SPVWarningCandidates() ([]chainhash.Hash, error)
 	SetInclusion(chainhash.Hash, Inclusion) error
 
 	// PutBroadcast reserves inputs and records designated change after a successful send.

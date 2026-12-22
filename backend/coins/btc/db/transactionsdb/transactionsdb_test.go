@@ -258,6 +258,43 @@ func TestTxQuick(t *testing.T) {
 	})
 }
 
+// Upgrading an existing SPV wallet indexes only rejected proofs and possible
+// omissions. Resolution and deletion must also remove them from the index.
+func TestMigrateSPVWarnings(t *testing.T) {
+	testTx(func(tx *Tx) {
+		block := chainhash.HashH([]byte("block"))
+		add := func(value int64, failed bool) *wire.MsgTx {
+			t.Helper()
+			msg := wire.NewMsgTx(wire.TxVersion)
+			msg.AddTxOut(wire.NewTxOut(value, nil))
+			hash := msg.TxHash()
+			require.NoError(t, tx.PutTx(hash, msg, 100))
+			require.NoError(t, tx.SetInclusion(hash, transactions.Inclusion{BlockHash: &block, Failed: failed}))
+			return msg
+		}
+		add(10, false)
+		missing := add(20, false)
+		rejected := add(30, true)
+		require.NoError(t, tx.PutTx(missing.TxHash(), missing, 0))
+		require.NoError(t, tx.tx.DeleteBucket([]byte(bucketSPVWarnings)))
+		config := tx.tx.Bucket([]byte(bucketConfigKey))
+		require.NoError(t, config.Put([]byte("spvMigrated"), []byte{2}))
+		require.NoError(t, migrateSPV(tx.tx))
+		candidates, err := tx.SPVWarningCandidates()
+		require.NoError(t, err)
+		require.ElementsMatch(t, []chainhash.Hash{missing.TxHash(), rejected.TxHash()}, candidates)
+		pending, err := tx.UnverifiedTransactions()
+		require.NoError(t, err)
+		require.Equal(t, []chainhash.Hash{rejected.TxHash()}, pending)
+
+		require.NoError(t, tx.PutTx(missing.TxHash(), missing, 100))
+		require.NoError(t, tx.DeleteTx(rejected.TxHash()))
+		candidates, err = tx.SPVWarningCandidates()
+		require.NoError(t, err)
+		require.Empty(t, candidates)
+	})
+}
+
 // A changed height clears a rejection so the new claim can be verified independently.
 func TestPutTxHeightInvalidatesRejection(t *testing.T) {
 	testTx(func(tx *Tx) {

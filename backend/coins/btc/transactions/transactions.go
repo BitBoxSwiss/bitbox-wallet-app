@@ -22,6 +22,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// NumConfirmationsComplete is the depth at which the wallet considers a transaction complete.
+const NumConfirmationsComplete = 6
+
 // SpendableOutput is an unspent coin.
 type SpendableOutput struct {
 	TxOut           *wire.TxOut
@@ -433,9 +436,8 @@ func (transactions *Transactions) txInfo(
 	}
 	numConfirmations := confirmation.Count
 
-	const numConfirmationsComplete = 6
 	status := accounts.TxStatusPending
-	if numConfirmations >= numConfirmationsComplete {
+	if numConfirmations >= NumConfirmationsComplete {
 		status = accounts.TxStatusComplete
 	}
 	return &accounts.TransactionData{
@@ -444,7 +446,7 @@ func (transactions *Transactions) txInfo(
 		TxID:                     txInfo.TxHash.String(),
 		InternalID:               txInfo.TxHash.String(),
 		NumConfirmations:         numConfirmations,
-		NumConfirmationsComplete: numConfirmationsComplete,
+		NumConfirmationsComplete: NumConfirmationsComplete,
 		Height:                   confirmation.Height,
 		SPVStatus:                confirmation.Status,
 		MissingFunding:           missingFunding,

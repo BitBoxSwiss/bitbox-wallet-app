@@ -366,7 +366,7 @@ type AccountsBalanceSummary struct {
 	CoinsTotalBalance []coinFormattedAmount      `json:"coinsTotalBalance"`
 }
 
-// HasSPVFailures aggregates unresolved transaction proof failures across loaded accounts.
+// HasSPVFailures aggregates transaction proof failures and omissions across loaded accounts.
 func (backend *Backend) HasSPVFailures() (bool, error) {
 	unlock := backend.accountsAndKeystoreLock.RLock()
 	loaded := backend.accounts.all()

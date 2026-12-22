@@ -344,6 +344,33 @@ func TestPickChangeAddressFails(t *testing.T) {
 	require.ErrorContains(t, err, "Account has no subaccounts")
 }
 
+// An omitted history can leave a retained output beyond the addresses discovered
+// at startup. Coin control and Send All must fail cleanly if they need that output.
+func TestMissingSpendableOutputAddress(t *testing.T) {
+	account := testAccount(t, nil)
+	outputs, err := account.transactions.SpendableOutputs()
+	require.NoError(t, err)
+	outputs[wire.OutPoint{Index: 1}] = &transactions.SpendableOutput{TxOut: wire.NewTxOut(100000, []byte{1})}
+	account.transactions = &mocks.InterfaceMock{
+		SpendableOutputsFunc: func() (map[wire.OutPoint]*transactions.SpendableOutput, error) {
+			return outputs, nil
+		},
+	}
+	_, err = account.SpendableOutputs()
+	require.ErrorContains(t, err, "could not find wallet address")
+	args := &accounts.TxProposalArgs{
+		RecipientAddress: "myY3Bbvj5mjwqqvubtu5Hfy2nuCeBfvNXL",
+		Amount:           coin.NewSendAmountAll(),
+		FeeTargetCode:    accounts.FeeTargetCodeCustom,
+		CustomFee:        "10",
+	}
+	_, _, _, err = account.TxProposal(args)
+	require.ErrorContains(t, err, "could not find wallet address")
+	args.SelectedUTXOs = map[wire.OutPoint]struct{}{{Index: 0}: {}}
+	_, _, _, err = account.TxProposal(args)
+	require.NoError(t, err)
+}
+
 func TestTxProposal(t *testing.T) {
 	testCases := []struct {
 		name       string

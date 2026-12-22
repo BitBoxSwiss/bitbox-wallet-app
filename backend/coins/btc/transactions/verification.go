@@ -56,6 +56,51 @@ func (info *DBTxInfo) Confirmation(chain headers.Interface) (Confirmation, error
 	return result, nil
 }
 
+// HasSPVFailures reports rejected proofs immediately. Only check for omissions
+// after address sync, allowing for a lagging server or a shallow reorg.
+func HasSPVFailures(db DBTxInterface, chain headers.Interface, synced bool) (bool, error) {
+	hashes, err := db.SPVWarningCandidates()
+	if err != nil {
+		return false, err
+	}
+	dependent := make(map[chainhash.Hash]bool)
+	for i := 0; i < len(hashes); i++ {
+		hash := hashes[i]
+		info, err := db.TxInfo(hash)
+		if err != nil {
+			return false, err
+		}
+		conf, err := info.Confirmation(chain)
+		if err != nil {
+			return false, err
+		}
+		if conf.Status == accounts.SPVFailed {
+			return true, nil
+		}
+		if !synced || !info.Withdrawn() && !dependent[hash] {
+			continue
+		}
+		if conf.Status == accounts.SPVVerified && conf.Count >= NumConfirmationsComplete {
+			return true, nil
+		}
+		// A confirmed spend of local change proves that the missing payment
+		// was mined at least as early, even across a chain of local sends.
+		if info.LocalChange != nil {
+			spenders, err := db.Spenders(wire.OutPoint{Hash: hash, Index: uint32(*info.LocalChange)})
+			if err != nil {
+				return false, err
+			}
+			for _, spender := range spenders {
+				if !dependent[spender] {
+					dependent[spender] = true
+					hashes = append(hashes, spender)
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
 func (transactions *Transactions) onHeadersEvent(event headers.Event) {
 	if transactions.isClosed() {
 		return
@@ -105,7 +150,7 @@ func (transactions *Transactions) reconcileProofs(reorg bool) {
 				continue
 			}
 			// A rejected proof never established that the spend was in the orphaned block.
-			if len(info.Addresses) == 0 && info.Height == 0 && !proof.Failed {
+			if info.Withdrawn() && !proof.Failed {
 				if err := db.DeleteTx(hash); err != nil {
 					return err
 				}

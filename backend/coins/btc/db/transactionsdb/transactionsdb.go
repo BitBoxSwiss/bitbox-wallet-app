@@ -26,6 +26,7 @@ const (
 	bucketDroppedChange             = "droppedChange"
 	bucketUnverifiedTransactionsKey = "spvPending"
 	bucketChecked                   = "spvChecked"
+	bucketSPVWarnings               = "spvWarnings"
 	bucketInputsKey                 = "inputs"
 	bucketOutputsKey                = "outputs"
 	bucketRemovedOutputsKey         = "removedOutputs"
@@ -51,18 +52,19 @@ func NewDB(filename string) (*DB, error) {
 	return &DB{db: db}, nil
 }
 
-// Rebuild the input index and select legacy transactions for verification in
-// one write transaction. A replacement could leave a missing or stale spender.
+// Rebuild the spender and warning indexes and select legacy transactions for
+// verification in the same write transaction as the migration marker.
 func migrateSPV(db *bbolt.Tx) error {
 	config, err := db.CreateBucketIfNotExists([]byte(bucketConfigKey))
 	if err != nil {
 		return err
 	}
-	const version = 2
+	const version = 3
 	key := []byte("spvMigrated")
 	if v := config.Get(key); len(v) > 0 && v[0] >= version {
 		return nil
 	}
+	// A replacement could have left a missing or stale spender.
 	if db.Bucket([]byte(bucketInputsKey)) != nil {
 		if err := db.DeleteBucket([]byte(bucketInputsKey)); err != nil {
 			return err
@@ -89,6 +91,9 @@ func migrateSPV(db *bbolt.Tx) error {
 		}
 		verified := info.LegacyHeight > 0
 		if proof := info.Inclusion; proof != nil {
+			if err := tx.indexSPVWarning(info); err != nil {
+				return err
+			}
 			verified = proof.HasProof()
 		}
 		if !verified {
@@ -140,7 +145,7 @@ func (tx *Tx) checkFunding(hash chainhash.Hash) error {
 	if info.Inclusion != nil {
 		// Once the last dependent spend disappears, a withdrawn send can
 		// release its inputs. A new broadcast still awaits address sync.
-		if info.LocalChange != nil && info.Height == 0 && len(info.Addresses) == 0 &&
+		if info.LocalChange != nil && info.Withdrawn() &&
 			info.Inclusion.BlockHash == nil && !tx.unreported(hash) {
 			return tx.deleteTx(info)
 		}
@@ -345,7 +350,7 @@ func (tx *Tx) insert(info, saved *transactions.DBTxInfo) error {
 	return tx.requireProof(info)
 }
 
-// save keeps the transaction and both proof indexes in the same write transaction.
+// save keeps the transaction and its proof indexes in the same write transaction.
 func (tx *Tx) save(info *transactions.DBTxInfo) error {
 	bucket, err := tx.tx.CreateBucketIfNotExists([]byte(bucketTransactionsKey))
 	if err != nil {
@@ -361,7 +366,19 @@ func (tx *Tx) save(info *transactions.DBTxInfo) error {
 	if err := tx.index(bucketUnverifiedTransactionsKey, hash, pending); err != nil {
 		return err
 	}
-	return tx.index(bucketChecked, hash, checked)
+	if err := tx.index(bucketChecked, hash, checked); err != nil {
+		return err
+	}
+	return tx.indexSPVWarning(info)
+}
+
+func (tx *Tx) indexSPVWarning(info *transactions.DBTxInfo) error {
+	// A zero height can also mean a mempool report. Address associations
+	// distinguish it from a full withdrawal when evaluating the warning.
+	proof := info.Inclusion
+	rejected := proof != nil && proof.BlockHash != nil && proof.Failed
+	missing := info.Height == 0 && (info.LocalChange != nil || proof != nil && proof.BlockHash != nil)
+	return tx.index(bucketSPVWarnings, info.TxHash, rejected || missing)
 }
 
 func (tx *Tx) index(name string, hash chainhash.Hash, present bool) error {
@@ -426,7 +443,7 @@ func (tx *Tx) deleteTx(info *transactions.DBTxInfo) error {
 			}
 		}
 	}
-	for _, name := range []string{bucketUnverifiedTransactionsKey, bucketChecked, bucketUnreported, bucketTransactionsKey} {
+	for _, name := range []string{bucketUnverifiedTransactionsKey, bucketChecked, bucketSPVWarnings, bucketUnreported, bucketTransactionsKey} {
 		if err := tx.index(name, hash, false); err != nil {
 			return err
 		}
@@ -484,6 +501,11 @@ func (tx *Tx) UnverifiedTransactions() ([]chainhash.Hash, error) {
 // CheckedTransactions implements transactions.DBTxInterface.
 func (tx *Tx) CheckedTransactions() ([]chainhash.Hash, error) {
 	return getTransactions(tx.tx.Bucket([]byte(bucketChecked)))
+}
+
+// SPVWarningCandidates implements transactions.DBTxInterface.
+func (tx *Tx) SPVWarningCandidates() ([]chainhash.Hash, error) {
+	return getTransactions(tx.tx.Bucket([]byte(bucketSPVWarnings)))
 }
 
 // SetInclusion updates an existing transaction and its verification indexes.

@@ -164,10 +164,13 @@ func (account *Account) newTx(args *accounts.TxProposalArgs) (
 				continue
 			}
 		}
-		addressID := addresses.NewAddressID(txOut.TxOut.PkScript)
+		address, err := account.spendableOutputAddress(txOut)
+		if err != nil {
+			return nil, nil, err
+		}
 		wireUTXO[outPoint] = maketx.UTXO{
 			TxOut:   txOut.TxOut,
-			Address: account.AddressByID(addressID),
+			Address: address,
 		}
 	}
 	feeRatePerKb, err := account.getFeePerKb(args)

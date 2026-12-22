@@ -2746,7 +2746,7 @@
     "coincontrol": "One or more UTXOs have a reused address. Be aware the receiver will see all UTXOs associated with those addresses.",
     "offline": "You are currently offline. You will not be able to send transactions or see the latest exchange rates.",
     "sdcard": "Keep the microSD card stored separate from the BitBox, unless you want to manage backups.",
-    "spvFailed": "Transaction verification failed. Your Electrum server may be faulty or malicious.",
+    "spvFailed": "Your Electrum server provided inconsistent transaction data. It may be faulty or malicious.",
     "testnet": "You are using Testnet mode. Transactions and coins here are not real and have no value. Only use for testing purposes."
   },
   "welcome": {
