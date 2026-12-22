@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"math/big"
-	"os"
 	"testing"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/socksproxy"
-	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
 	"github.com/btcsuite/btcd/btcutil/v2/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -44,14 +42,12 @@ func mockAccount(t *testing.T, accountConfig *config.Account) *Account {
 	unit := "TBTC"
 	net := &chaincfg.TestNet3Params
 
-	dbFolder := test.TstTempDir("btc-dbfolder")
-	defer func() { _ = os.RemoveAll(dbFolder) }()
+	dbFolder := t.TempDir()
 
 	coin := NewCoin(
 		code, "Bitcoin Testnet", unit, coin.BtcUnitDefault, net, dbFolder, nil, explorer, "", socksproxy.NewSocksProxy(false, ""))
 
 	blockchainMock := &blockchainMock.BlockchainMock{}
-	blockchainMock.MockRegisterOnConnectionErrorChangedEvent = func(f func(error)) {}
 
 	coin.TstSetMakeBlockchain(func() blockchain.Interface { return blockchainMock })
 
@@ -78,7 +74,7 @@ func mockAccount(t *testing.T, accountConfig *config.Account) *Account {
 		accountConfig = defaultConfig
 	}
 
-	return NewAccount(
+	account := NewAccount(
 		&accounts.AccountConfig{
 			Code:                  accountConfig.Code,
 			SigningConfigurations: accountConfig.SigningConfigurations,
@@ -94,6 +90,11 @@ func mockAccount(t *testing.T, accountConfig *config.Account) *Account {
 		logging.Get().WithGroup("account_test"),
 		nil,
 	)
+	t.Cleanup(func() {
+		account.Close()
+		require.NoError(t, coin.Close())
+	})
+	return account
 }
 
 func TestAccount(t *testing.T) {
@@ -284,7 +285,6 @@ func TestIsChange(t *testing.T) {
 	account := mockAccount(t, nil)
 	require.NoError(t, account.Initialize())
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
-	account.ensureAddresses()
 	for _, subaccunt := range account.subaccounts {
 		unusedReceiveAddresses, err := subaccunt.receiveAddresses.GetUnused()
 		require.NoError(t, err)
@@ -333,7 +333,6 @@ func mockUnifiedAccount(t *testing.T) *Account {
 	})
 	require.NoError(t, account.Initialize())
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
-	account.ensureAddresses()
 	return account
 }
 
@@ -543,7 +542,6 @@ func TestSignBTCMessageSupportsChangeAddress(t *testing.T) {
 	account := mockAccount(t, nil)
 	require.NoError(t, account.Initialize())
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
-	account.ensureAddresses()
 
 	unusedChangeAddresses, err := account.subaccounts[0].changeAddresses.GetUnused()
 	require.NoError(t, err)
@@ -569,7 +567,6 @@ func TestSignBTCMessageForAddressEdgeCases(t *testing.T) {
 	require.NoError(t, account.Initialize())
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
 
-	account.ensureAddresses()
 	unusedReceiveAddresses, err := account.subaccounts[0].receiveAddresses.GetUnused()
 	require.NoError(t, err)
 	validID := unusedReceiveAddresses[0].ID()

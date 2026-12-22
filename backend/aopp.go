@@ -352,14 +352,13 @@ func (backend *Backend) aoppChooseAccount(code accountsTypes.Code) {
 		return
 	}
 
-	syncedCh := make(chan struct{})
+	syncedCh := make(chan struct{}, 1)
 	unobserve := account.Observe(func(event observable.Event) {
 		if event.Subject == string(accountsTypes.EventSyncDone) {
 			select {
-			case <-syncedCh:
-				// already closed, no-op
+			case syncedCh <- struct{}{}:
 			default:
-				close(syncedCh)
+				// A concurrent refresh already signaled completion.
 			}
 		}
 	})

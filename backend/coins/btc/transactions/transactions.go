@@ -3,6 +3,7 @@
 package transactions
 
 import (
+	"context"
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
@@ -69,7 +70,10 @@ type Interface interface {
 	// UpdateAddressHistory should be called when initializing a wallet address, or when the history of
 	// an address changes (a new transaction that touches it appears or disappears). The transactions
 	// are downloaded and indexed.
-	UpdateAddressHistory(scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error
+	UpdateAddressHistory(
+		ctx context.Context, client blockchain.TransactionClient,
+		scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo,
+	) error
 }
 
 // Transactions handles wallet transactions: keeping an index of the transactions, inputs, (unspent)
@@ -78,10 +82,6 @@ type Transactions struct {
 	net     *chaincfg.Params
 	db      DBInterface
 	headers headers.Interface
-
-	// headersTipHeight is the current chain tip height, so we can compute the number of
-	// confirmations of a transaction.
-	headersTipHeight int
 
 	unsubscribeHeadersEvent func()
 
@@ -113,8 +113,6 @@ func NewTransactions(
 		db:      db,
 		headers: headers,
 
-		headersTipHeight: headers.TipHeight(),
-
 		synchronizer: synchronizer,
 		blockchain:   blockchain,
 		notifier:     notifier,
@@ -142,7 +140,9 @@ func (transactions *Transactions) isClosed() bool {
 	return transactions.closed
 }
 
-func (transactions *Transactions) getCachedTimestampAtHeight(height int, txInfoHeaderTimestamp *time.Time) *time.Time {
+func (transactions *Transactions) getCachedTimestampAtHeight(
+	ctx context.Context, client blockchain.TransactionClient, height int, txInfoHeaderTimestamp *time.Time,
+) *time.Time {
 	// Cache by height only works for confirmed txs.
 	if height > 0 {
 		unlock := transactions.headerTimestampCacheLock.RLock()
@@ -180,9 +180,11 @@ func (transactions *Transactions) getCachedTimestampAtHeight(height int, txInfoH
 		return headerTimestamp
 	}
 
-	headersResult, err := transactions.blockchain.Headers(height, 1)
+	headersResult, err := client.Headers(ctx, height, 1)
 	if err != nil {
-		transactions.log.WithError(err).Error("blockchain.Headers")
+		if ctx.Err() == nil {
+			transactions.log.WithError(err).Error("blockchain.Headers")
+		}
 		return nil
 	}
 	if len(headersResult.Headers) != 1 {
@@ -384,8 +386,12 @@ func (transactions *Transactions) removeTxForAddress(
 
 // UpdateAddressHistory should be called when initializing a wallet address, or when the history of
 // an address changes (a new transaction that touches it appears or disappears). The transactions
-// are downloaded and indexed.
-func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error {
+// are downloaded and indexed. Use the sync pass's connection and context for
+// downloads inside the write transaction, since closing the database waits for it.
+func (transactions *Transactions) UpdateAddressHistory(
+	ctx context.Context, client blockchain.TransactionClient,
+	scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo,
+) error {
 	if transactions.isClosed() {
 		transactions.log.Debug("UpdateAddressHistory after the instance was closed")
 		return nil
@@ -398,6 +404,9 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 	var txsToVerify []txToVerify
 	var txsToDeleteFromNotifier []chainhash.Hash
 	err := DBUpdate(transactions.db, func(dbTx DBTxInterface) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		txsSet := map[chainhash.Hash]struct{}{}
 		for _, txInfo := range txs {
 			txsSet[txInfo.TXHash.Hash()] = struct{}{}
@@ -435,7 +444,7 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 		for _, txInfo := range txs {
 			txHash := txInfo.TXHash.Hash()
 			height := txInfo.Height
-			tx, headerTimestamp, err := transactions.getTransactionCached(dbTx, txHash, height)
+			tx, headerTimestamp, err := transactions.getTransactionCached(ctx, client, dbTx, txHash, height)
 			if err != nil {
 				return err
 			}
@@ -470,7 +479,7 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 		}
 		// Resolve ownership after indexing the whole history, since parents and children can
 		// arrive in either order. Invalid signatures roll back all changes before notification.
-		return transactions.verifyHistorySignatures(dbTx, txsToCheck, newOutputs)
+		return transactions.verifyHistorySignatures(ctx, client, dbTx, txsToCheck, newOutputs)
 	})
 	if err != nil {
 		return errp.WithMessage(err, "failed to update address history")
@@ -498,6 +507,7 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 
 // getTransactionCached requires transactions lock.
 func (transactions *Transactions) getTransactionCached(
+	ctx context.Context, client blockchain.TransactionClient,
 	dbTx DBTxInterface,
 	txHash chainhash.Hash,
 	height int,
@@ -507,7 +517,10 @@ func (transactions *Transactions) getTransactionCached(
 		return nil, nil, errp.WithMessage(err, "failed to retrieve transaction info")
 	}
 
-	headerTimestamp := transactions.getCachedTimestampAtHeight(height, txInfo.HeaderTimestamp)
+	headerTimestamp := transactions.getCachedTimestampAtHeight(ctx, client, height, txInfo.HeaderTimestamp)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 
 	if txInfo.Tx != nil {
 		if err := ensureTxHash(txHash, txInfo.Tx); err != nil {
@@ -515,7 +528,7 @@ func (transactions *Transactions) getTransactionCached(
 		}
 		return txInfo.Tx, headerTimestamp, nil
 	}
-	tx, err := transactions.blockchain.TransactionGet(txHash)
+	tx, err := client.TransactionGet(ctx, txHash)
 	if err != nil {
 		return nil, nil, errp.WithMessage(err, "TransactionGet failed")
 	}
@@ -664,8 +677,8 @@ func (transactions *Transactions) txInfo(
 
 	}
 	numConfirmations := 0
-	if txInfo.Height > 0 && transactions.headersTipHeight > 0 {
-		numConfirmations = transactions.headersTipHeight - txInfo.Height + 1
+	if tip := transactions.headers.TipHeight(); txInfo.Height > 0 && tip > 0 {
+		numConfirmations = tip - txInfo.Height + 1
 	}
 
 	const numConfirmationsComplete = 6

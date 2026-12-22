@@ -4,8 +4,8 @@ github.com/BitBoxSwiss/bitbox02-api-go v0.0.0-20261202110150-31f9dafe86b7 h1:OQA
 github.com/BitBoxSwiss/bitbox02-api-go v0.0.0-20261202110150-31f9dafe86b7/go.mod h1:WecGvMKpH5eEqW7xgASQF4eg/dmyueh4sE7Td6aKMVs=
 github.com/BitBoxSwiss/bitboxsync-client-go v0.0.0-20260701061324-f7e835814680 h1:yGUYDddOzTmUdyBUX4FDGUW+O3VX2g2OfjtdZGIuRZ4=
 github.com/BitBoxSwiss/bitboxsync-client-go v0.0.0-20260701061324-f7e835814680/go.mod h1:NlTH3nCt38trIQH357yq7ugzI61WbZ+SFeq6B0bK/EU=
-github.com/BitBoxSwiss/block-client-go v0.0.0-20250813114605-c276f6470c3d h1:HdoIlaUcNyEBajUoQgsxZtDMyCFyE7qv1kpeFe/u7nQ=
-github.com/BitBoxSwiss/block-client-go v0.0.0-20250813114605-c276f6470c3d/go.mod h1:SJTiQZU9ggBzVKMni97rpNS9GddPKErndFXNSDrfEGc=
+github.com/BitBoxSwiss/block-client-go v0.0.0-20261219121255-c2f73b7d0d63 h1:hN3LsKSD7uVR26wmOcQbVhaKnnyRBAxKJD/MUn/b1es=
+github.com/BitBoxSwiss/block-client-go v0.0.0-20261219121255-c2f73b7d0d63/go.mod h1:AdtnyaA4L+yxt7eMl7iYroIzqbniP95K9VWiXjVwwZQ=
 github.com/DataDog/zstd v1.4.5 h1:EndNeuB0l9syBZhut0wns3gV1hL8zX8LIu6ZiVHWLIQ=
 github.com/DataDog/zstd v1.4.5/go.mod h1:1jcaCB/ufaK+sKp1NBhlGmpz41jOoPQ35bpF36t7BBo=
 github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERoyfY=

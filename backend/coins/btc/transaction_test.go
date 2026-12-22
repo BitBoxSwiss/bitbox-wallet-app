@@ -66,7 +66,9 @@ func testAccount(t *testing.T, config *config.Account) *Account {
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
 	addresses, err := account.subaccounts[0].changeAddresses.GetUnused()
 	require.NoError(t, err)
+	account.transactions.Close()
 	account.transactions = &mocks.InterfaceMock{
+		CloseFunc: func() {},
 		SpendableOutputsFunc: func() (map[wire.OutPoint]*transactions.SpendableOutput, error) {
 			return map[wire.OutPoint]*transactions.SpendableOutput{
 				*wire.NewOutPoint(&chainhash.Hash{}, 0): {TxOut: wire.NewTxOut(1000000000, addresses[0].PubkeyScript())},

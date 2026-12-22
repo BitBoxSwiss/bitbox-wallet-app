@@ -3,8 +3,10 @@
 package transactions
 
 import (
+	"context"
 	"fmt"
 
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
@@ -15,6 +17,7 @@ import (
 // wallet outputs. The input index only records one spender per output, so we inspect all cached
 // transactions when outputs are discovered to cover conflicting spends as well.
 func (transactions *Transactions) verifyHistorySignatures(
+	ctx context.Context, client blockchain.TransactionClient,
 	dbTx DBTxInterface,
 	txsToCheck map[chainhash.Hash]*wire.MsgTx,
 	newOutputs map[wire.OutPoint]struct{},
@@ -44,7 +47,7 @@ func (transactions *Transactions) verifyHistorySignatures(
 		}
 	}
 	for _, tx := range txsToCheck {
-		if err := transactions.verifyOwnInputs(dbTx, tx); err != nil {
+		if err := transactions.verifyOwnInputs(ctx, client, dbTx, tx); err != nil {
 			return err
 		}
 	}
@@ -54,7 +57,9 @@ func (transactions *Transactions) verifyHistorySignatures(
 // verifyOwnInputs checks the authorization to spend outputs known to belong to this wallet.
 // Inputs whose outputs are not indexed yet are checked when those outputs are added. The server's
 // claimed confirmation height does not exempt a transaction from these checks.
-func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.MsgTx) error {
+func (transactions *Transactions) verifyOwnInputs(
+	ctx context.Context, client blockchain.TransactionClient, dbTx DBTxInterface, tx *wire.MsgTx,
+) error {
 	previousOutputs := txscript.NewMultiPrevOutFetcher(nil)
 	var ownInputs []int
 	hasTaproot := false
@@ -79,7 +84,7 @@ func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.M
 	var hashInputs txscript.PrevOutputFetcher = txscript.NewCannedPrevOutputFetcher(nil, 0)
 	if hasTaproot {
 		// Taproot sighashes also commit to the previous outputs of inputs outside this wallet.
-		if err := transactions.fetchPrevOutputs(dbTx, tx, previousOutputs); err != nil {
+		if err := transactions.fetchPrevOutputs(ctx, client, dbTx, tx, previousOutputs); err != nil {
 			return err
 		}
 		hashInputs = previousOutputs
@@ -107,6 +112,7 @@ func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.M
 // fetchPrevOutputs fills the missing previous outputs needed for Taproot sighash computation.
 // Downloaded parents are hash-checked but are not added to the wallet's transaction index.
 func (transactions *Transactions) fetchPrevOutputs(
+	ctx context.Context, client blockchain.TransactionClient,
 	dbTx DBTxInterface, tx *wire.MsgTx, previousOutputs *txscript.MultiPrevOutFetcher,
 ) error {
 	parents := map[chainhash.Hash]*wire.MsgTx{}
@@ -118,7 +124,7 @@ func (transactions *Transactions) fetchPrevOutputs(
 		parent := parents[outPoint.Hash]
 		if parent == nil {
 			var err error
-			parent, _, err = transactions.getTransactionCached(dbTx, outPoint.Hash, 0)
+			parent, _, err = transactions.getTransactionCached(ctx, client, dbTx, outPoint.Hash, 0)
 			if err != nil {
 				return errp.WithMessage(err, "failed to get previous output for signature verification")
 			}

@@ -3,7 +3,7 @@
 package mocks
 
 import (
-	"errors"
+	"context"
 
 	blockchain "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/block-client-go/electrum/types"
@@ -14,9 +14,9 @@ import (
 
 // BlockchainMock implements blockchain.Interface for use in tests.
 type BlockchainMock struct {
-	MockScriptHashGetHistory func(blockchain.ScriptHashHex) (blockchain.TxHistory, error)
+	MockScriptHashGetHistory func(context.Context, blockchain.ScriptHashHex) (blockchain.TxHistory, error)
 	MockTransactionGet       func(chainhash.Hash) (*wire.MsgTx, error)
-	MockScriptHashSubscribe  func(func() func(), blockchain.ScriptHashHex, func(string))
+	MockScriptHashSubscribe  func(context.Context, blockchain.ScriptHashHex, func(string)) (string, error)
 	MockHeadersSubscribe     func(func(*types.Header))
 	MockTransactionBroadcast func(*wire.MsgTx) error
 	MockRelayFee             func() (btcutil.Amount, error)
@@ -24,33 +24,39 @@ type BlockchainMock struct {
 	MockHeaders              func(int, int) (*blockchain.HeadersResult, error)
 	MockGetMerkle            func(chainhash.Hash, int) (*blockchain.GetMerkleResult, error)
 	MockClose                func()
-	MockConnectionError      func() error
 
-	MockRegisterOnConnectionErrorChangedEvent func(func(error))
-	MockManualReconnect                       func()
+	MockWatchConnections func() (<-chan blockchain.ConnectionStatus, func())
+	Disconnected         <-chan struct{}
+	MockManualReconnect  func()
 }
 
-// ScriptHashGetHistory implements Interface.
-func (b *BlockchainMock) ScriptHashGetHistory(s blockchain.ScriptHashHex) (blockchain.TxHistory, error) {
+// ScriptHashGetHistory implements AddressClient.
+func (b *BlockchainMock) ScriptHashGetHistory(ctx context.Context, s blockchain.ScriptHashHex) (blockchain.TxHistory, error) {
 	if b.MockScriptHashGetHistory != nil {
-		return b.MockScriptHashGetHistory(s)
+		return b.MockScriptHashGetHistory(ctx, s)
 	}
 	panic("ScriptHashGetHistory not mocked")
 }
 
 // TransactionGet implements Interface.
-func (b *BlockchainMock) TransactionGet(h chainhash.Hash) (*wire.MsgTx, error) {
+func (b *BlockchainMock) TransactionGet(_ context.Context, h chainhash.Hash) (*wire.MsgTx, error) {
 	if b.MockTransactionGet != nil {
 		return b.MockTransactionGet(h)
 	}
 	panic("TransactionGet not mocked")
 }
 
-// ScriptHashSubscribe implements Interface.
-func (b *BlockchainMock) ScriptHashSubscribe(setupAndTeardown func() func(), s blockchain.ScriptHashHex, success func(string)) {
+// ScriptHashSubscribe implements AddressClient.
+func (b *BlockchainMock) ScriptHashSubscribe(ctx context.Context, s blockchain.ScriptHashHex, notify func(string)) (string, error) {
 	if b.MockScriptHashSubscribe != nil {
-		b.MockScriptHashSubscribe(setupAndTeardown, s, success)
+		return b.MockScriptHashSubscribe(ctx, s, notify)
 	}
+	return "", nil
+}
+
+// Done implements AddressClient.
+func (b *BlockchainMock) Done() <-chan struct{} {
+	return b.Disconnected
 }
 
 // HeadersSubscribe implements Interface.
@@ -85,7 +91,7 @@ func (b *BlockchainMock) EstimateFee(i int) (btcutil.Amount, error) {
 }
 
 // Headers implements Interface.
-func (b *BlockchainMock) Headers(i1 int, i2 int) (*blockchain.HeadersResult, error) {
+func (b *BlockchainMock) Headers(_ context.Context, i1 int, i2 int) (*blockchain.HeadersResult, error) {
 	if b.MockHeaders != nil {
 		return b.MockHeaders(i1, i2)
 	}
@@ -110,19 +116,14 @@ func (b *BlockchainMock) Close() {
 	}
 }
 
-// ConnectionError implements Interface.
-func (b *BlockchainMock) ConnectionError() error {
-	if b.MockConnectionError != nil {
-		return b.MockConnectionError()
+// WatchConnections implements Interface.
+func (b *BlockchainMock) WatchConnections() (<-chan blockchain.ConnectionStatus, func()) {
+	if b.MockWatchConnections != nil {
+		return b.MockWatchConnections()
 	}
-	return errors.New("disconnected")
-}
-
-// RegisterOnConnectionErrorChangedEvent implements Interface.
-func (b *BlockchainMock) RegisterOnConnectionErrorChangedEvent(f func(error)) {
-	if b.MockRegisterOnConnectionErrorChangedEvent != nil {
-		b.MockRegisterOnConnectionErrorChangedEvent(f)
-	}
+	connections := make(chan blockchain.ConnectionStatus, 1)
+	connections <- blockchain.ConnectionStatus{Client: b}
+	return connections, func() {}
 }
 
 // ManualReconnect implements Interface.

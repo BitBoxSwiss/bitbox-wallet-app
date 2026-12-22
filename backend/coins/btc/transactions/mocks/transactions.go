@@ -4,12 +4,12 @@
 package mocks
 
 import (
-	"sync"
-
+	"context"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/btcsuite/btcd/wire/v2"
+	"sync"
 )
 
 // Ensure, that InterfaceMock does implement transactions.Interface.
@@ -34,7 +34,7 @@ var _ transactions.Interface = &InterfaceMock{}
 //			TransactionsFunc: func(isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error) {
 //				panic("mock out the Transactions method")
 //			},
-//			UpdateAddressHistoryFunc: func(scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error {
+//			UpdateAddressHistoryFunc: func(ctx context.Context, client blockchain.TransactionClient, scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error {
 //				panic("mock out the UpdateAddressHistory method")
 //			},
 //		}
@@ -57,7 +57,7 @@ type InterfaceMock struct {
 	TransactionsFunc func(isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error)
 
 	// UpdateAddressHistoryFunc mocks the UpdateAddressHistory method.
-	UpdateAddressHistoryFunc func(scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error
+	UpdateAddressHistoryFunc func(ctx context.Context, client blockchain.TransactionClient, scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -77,6 +77,10 @@ type InterfaceMock struct {
 		}
 		// UpdateAddressHistory holds details about calls to the UpdateAddressHistory method.
 		UpdateAddressHistory []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// Client is the client argument value.
+			Client blockchain.TransactionClient
 			// ScriptHashHex is the scriptHashHex argument value.
 			ScriptHashHex blockchain.ScriptHashHex
 			// Txs is the txs argument value.
@@ -204,21 +208,25 @@ func (mock *InterfaceMock) TransactionsCalls() []struct {
 }
 
 // UpdateAddressHistory calls UpdateAddressHistoryFunc.
-func (mock *InterfaceMock) UpdateAddressHistory(scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error {
+func (mock *InterfaceMock) UpdateAddressHistory(ctx context.Context, client blockchain.TransactionClient, scriptHashHex blockchain.ScriptHashHex, txs []*blockchain.TxInfo) error {
 	if mock.UpdateAddressHistoryFunc == nil {
 		panic("InterfaceMock.UpdateAddressHistoryFunc: method is nil but Interface.UpdateAddressHistory was just called")
 	}
 	callInfo := struct {
+		Ctx           context.Context
+		Client        blockchain.TransactionClient
 		ScriptHashHex blockchain.ScriptHashHex
 		Txs           []*blockchain.TxInfo
 	}{
+		Ctx:           ctx,
+		Client:        client,
 		ScriptHashHex: scriptHashHex,
 		Txs:           txs,
 	}
 	mock.lockUpdateAddressHistory.Lock()
 	mock.calls.UpdateAddressHistory = append(mock.calls.UpdateAddressHistory, callInfo)
 	mock.lockUpdateAddressHistory.Unlock()
-	return mock.UpdateAddressHistoryFunc(scriptHashHex, txs)
+	return mock.UpdateAddressHistoryFunc(ctx, client, scriptHashHex, txs)
 }
 
 // UpdateAddressHistoryCalls gets all the calls that were made to UpdateAddressHistory.
@@ -226,10 +234,14 @@ func (mock *InterfaceMock) UpdateAddressHistory(scriptHashHex blockchain.ScriptH
 //
 //	len(mockedInterface.UpdateAddressHistoryCalls())
 func (mock *InterfaceMock) UpdateAddressHistoryCalls() []struct {
+	Ctx           context.Context
+	Client        blockchain.TransactionClient
 	ScriptHashHex blockchain.ScriptHashHex
 	Txs           []*blockchain.TxInfo
 } {
 	var calls []struct {
+		Ctx           context.Context
+		Client        blockchain.TransactionClient
 		ScriptHashHex blockchain.ScriptHashHex
 		Txs           []*blockchain.TxInfo
 	}
