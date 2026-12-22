@@ -82,9 +82,10 @@ type Transactions struct {
 	db      DBInterface
 	headers headers.Interface
 
-	verifyWake        chan struct{}
-	deferredReconcile atomic.Bool
-	quit              chan struct{}
+	verifyWake          chan struct{}
+	deferredReconcile   atomic.Bool
+	proofRefreshPending atomic.Bool
+	quit                chan struct{}
 
 	unsubscribeHeadersEvent func()
 

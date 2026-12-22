@@ -137,6 +137,64 @@ func TestSPVStaleResponse(t *testing.T) {
 	}
 }
 
+// Successful proofs update spendability immediately and share a refresh window.
+// Failures notify immediately, and closing the wallet suppresses a pending refresh.
+func TestProofRefreshes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSignatureTest(t)
+		s.transactions.Close()
+		var changes atomic.Int32
+		wallet := transactions.NewTransactions(s.net, s.db, s.headersMock, func() {
+			changes.Add(1)
+		}, s.blockchainMock, s.notifierMock, s.log)
+		defer wallet.Close()
+		synctest.Wait()
+
+		address := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+		var payments []*wire.MsgTx
+		for i := range uint32(5) {
+			payments = append(payments, newTx(chainhash.HashH(nil), i, address, 100))
+		}
+		s.blockchainMock.RegisterTxs(payments...)
+		s.blockAt(10, payments[:4]...)
+		s.blockchainMock.On("GetMerkle", payments[4].TxHash(), 10).Return(nil, blockchain.ErrInvalidMerkleProof)
+		s.notifierMock.On("Put", mock.Anything).Return(nil)
+		history := txHistory(payments...)
+		for _, tx := range history {
+			tx.Height = 10
+		}
+		update := func(count int) {
+			t.Helper()
+			require.NoError(t, wallet.UpdateAddressHistory(address.PubkeyScriptHashHex(), history[:count]))
+			synctest.Wait()
+		}
+
+		update(1)
+		time.Sleep(100 * time.Millisecond)
+		update(2)
+		outputs, err := wallet.SpendableOutputs()
+		require.NoError(t, err)
+		require.Len(t, outputs, 2)
+		require.Zero(t, changes.Load())
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 1, changes.Load())
+
+		update(3)
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 2, changes.Load())
+		update(4)
+		require.EqualValues(t, 2, changes.Load())
+		update(5)
+		require.EqualValues(t, 3, changes.Load())
+		wallet.Close()
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 3, changes.Load())
+	})
+}
+
 // Slow servers can occupy at most four requests. Missing proofs and timeouts
 // retry with backoff across header notifications until the account closes.
 func TestProofRetry(t *testing.T) {

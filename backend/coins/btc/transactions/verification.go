@@ -275,8 +275,20 @@ func (transactions *Transactions) verifyTransaction(hash chainhash.Hash, retry p
 		transactions.log.WithError(err).Error("saving inclusion proof")
 		return retry.later()
 	}
-	if changed && !transactions.isClosed() {
+	if !changed || transactions.isClosed() {
+		return proofRetry{}
+	}
+	if failed {
 		transactions.onChange()
+	} else if transactions.proofRefreshPending.CompareAndSwap(false, true) {
+		// Each refresh reloads the full history. Group successful proofs in a
+		// fixed window so a steady stream cannot postpone the refresh.
+		time.AfterFunc(250*time.Millisecond, func() {
+			transactions.proofRefreshPending.Store(false)
+			if !transactions.isClosed() {
+				transactions.onChange()
+			}
+		})
 	}
 	return proofRetry{}
 }
