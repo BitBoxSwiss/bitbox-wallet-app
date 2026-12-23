@@ -53,6 +53,36 @@ func (info *DBTxInfo) ProofHeight() int {
 	return info.LegacyHeight
 }
 
+// AddressScripts derives the script hashes touched by a proved transaction from its bytes
+// and known wallet prevouts. Address history associations alone are supplied by the server.
+func (info *DBTxInfo) AddressScripts(db DBTxInterface) (map[string]bool, error) {
+	if info.Inclusion == nil {
+		return info.Addresses, nil
+	}
+	scripts, err := info.inputScripts(db)
+	if err != nil {
+		return nil, err
+	}
+	for _, out := range info.Tx.TxOut {
+		scripts[string(getScriptHashHex(out))] = true
+	}
+	return scripts, nil
+}
+
+func (info *DBTxInfo) inputScripts(db DBTxInterface) (map[string]bool, error) {
+	scripts := make(map[string]bool)
+	for _, in := range info.Tx.TxIn {
+		out, _, err := db.KnownOutput(in.PreviousOutPoint)
+		if err != nil {
+			return nil, err
+		}
+		if out != nil {
+			scripts[string(getScriptHashHex(out))] = true
+		}
+	}
+	return scripts, nil
+}
+
 // DBTxInterface needs to be implemented to persist all wallet/transaction related data.
 type DBTxInterface interface {
 	// Commit closes the transaction, writing the changes.
@@ -102,9 +132,9 @@ type DBTxInterface interface {
 	Output(wire.OutPoint) (*wire.TxOut, error)
 	Outputs() (map[wire.OutPoint]*wire.TxOut, error)
 
-	// KnownOutput retrieves a wallet output, including outputs removed from the current
-	// history. Use only for signature verification, not for balances or coin selection.
-	KnownOutput(wire.OutPoint) (*wire.TxOut, error)
+	// KnownOutput returns a wallet output and whether it was removed from the current
+	// history. Use for signature checks and historical ownership only.
+	KnownOutput(wire.OutPoint) (*wire.TxOut, bool, error)
 
 	// PutAddressHistory stores an address history.
 	PutAddressHistory(blockchain.ScriptHashHex, blockchain.TxHistory) error

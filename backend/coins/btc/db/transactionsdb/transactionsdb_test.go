@@ -476,7 +476,7 @@ func TestOutputsQuick(t *testing.T) {
 }
 
 // Deleting a transaction preserves a competing spender's reservation and retains
-// the removed output's script and amount across restart.
+// the removed output's script and amount across restart until it is restored.
 func TestKnownOutputAfterRemoval(t *testing.T) {
 	filename := path.Join(t.TempDir(), "transactions.db")
 	db, err := NewDB(filename)
@@ -493,36 +493,45 @@ func TestKnownOutputAfterRemoval(t *testing.T) {
 	tx, err := db.Begin(true)
 	require.NoError(t, err)
 	defer tx.Rollback()
-	known, err := tx.KnownOutput(outPoint)
+	known, removed, err := tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Nil(t, known)
+	require.False(t, removed)
 	require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0))
 	require.NoError(t, tx.PutTx(replacement.TxHash(), replacement, 0))
 	require.NoError(t, tx.PutOutput(outPoint, output))
-	known, err = tx.KnownOutput(outPoint)
+	known, removed, err = tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Equal(t, output, known)
+	require.False(t, removed)
 	require.NoError(t, tx.DeleteTx(spend.TxHash()))
 	require.NoError(t, tx.DeleteTx(spend.TxHash()))
 	require.NoError(t, tx.Commit())
 	require.NoError(t, db.Close())
 	db, err = NewDB(filename)
 	require.NoError(t, err)
-	tx, err = db.Begin(false)
+	tx, err = db.Begin(true)
 	require.NoError(t, err)
 	defer tx.Rollback()
 	spenders, err := tx.Spenders(input)
 	require.NoError(t, err)
 	require.Equal(t, []chainhash.Hash{replacement.TxHash()}, spenders)
-	known, err = tx.KnownOutput(outPoint)
+	known, removed, err = tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Equal(t, output, known)
+	require.True(t, removed)
 	active, err := tx.Output(outPoint)
 	require.NoError(t, err)
 	require.Nil(t, active)
 	outputs, err := tx.Outputs()
 	require.NoError(t, err)
 	require.Empty(t, outputs)
+	require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0))
+	require.NoError(t, tx.PutOutput(outPoint, output))
+	known, removed, err = tx.KnownOutput(outPoint)
+	require.NoError(t, err)
+	require.Equal(t, output, known)
+	require.False(t, removed)
 }
 
 func TestAddressHistory(t *testing.T) {

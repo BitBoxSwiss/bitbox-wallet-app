@@ -133,6 +133,8 @@ func TestCalculateMoneyWeightedReturnClampsFutureCashFlowsToEndTime(t *testing.T
 	}
 }
 
+// The visible total always uses available funds. Pending proofs suppress history,
+// transaction markers and performance data.
 func TestChartDataUsesAvailableBalanceForVisibleTotal(t *testing.T) {
 	backend := newBackend(t, testnetDisabled, regtestDisabled)
 	backend.ratesUpdater.Stop()
@@ -196,6 +198,15 @@ func TestChartDataUsesAvailableBalanceForVisibleTotal(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, chart.Total)
+	require.InDelta(t, 15.75, *chart.Total, 1e-12)
+	txs[0].SPVStatus = accounts.SPVAwaiting
+	chart, err = backend.ChartData(true)
+	require.NoError(t, err)
+	require.True(t, chart.DataMissing)
+	require.Nil(t, chart.DataDaily)
+	require.Nil(t, chart.DataHourly)
+	require.Nil(t, chart.TransactionMarkers)
+	require.Empty(t, chart.Performance)
 	require.InDelta(t, 15.75, *chart.Total, 1e-12)
 }
 

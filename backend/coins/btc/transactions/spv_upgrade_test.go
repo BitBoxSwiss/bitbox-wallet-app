@@ -294,3 +294,30 @@ func TestWithdrawnLegacySpend(t *testing.T) {
 		})
 	}
 }
+
+// A settled legacy spend has no SPV status. If Electrum demotes its receipt
+// to the mempool, statements must wait for the receipt's new proof.
+func TestLegacySpendNeedsConfirmedFunding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wallet.db")
+	address, history := seedLegacySpend(t, path)
+	chain := &testChain{tip: 16, blocks: map[int]*wire.BlockHeader{5: {}, 10: {}}}
+	server := &bm.BlockchainMock{MockGetMerkle: func(chainhash.Hash, int) (*blockchain.GetMerkleResult, error) {
+		return nil, errors.New("timeout")
+	}}
+	wallet, closeWallet := openSPVWallet(t, path, chain, server)
+	defer closeWallet()
+
+	require.NoError(t, wallet.UpdateAddressHistory(address, history))
+	rows := walletHistory(t, wallet)
+	require.Len(t, rows, 2)
+	require.Equal(t, 10, rows[0].Height)
+	require.Empty(t, rows[0].SPVStatus)
+	require.False(t, rows.VerificationIncomplete())
+	require.Zero(t, rows.LatestConfirmedBalance().BigInt().Sign())
+
+	history[0].Height = 0
+	require.NoError(t, wallet.UpdateAddressHistory(address, history))
+	rows = walletHistory(t, wallet)
+	require.True(t, rows.VerificationIncomplete())
+	require.Equal(t, accounts.SPVAwaiting, rows[0].SPVStatus)
+}

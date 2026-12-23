@@ -278,6 +278,10 @@ func (account *BaseAccount) ExportCSV(w io.Writer, transactions []*TransactionDa
 	}
 
 	for _, transaction := range transactions {
+		// CSV rows describe payments as received or sent and carry no pending status.
+		if transaction.SPVStatus != "" && transaction.SPVStatus != SPVVerified {
+			continue
+		}
 		transactionType := map[TxType]string{
 			TxTypeReceive:  "received",
 			TxTypeSend:     "sent",

@@ -189,7 +189,7 @@ func (transactions *Transactions) SubmitSigned(tx *wire.MsgTx, change int, owned
 // Wait for all wallet scripts before treating an unreported send as withdrawn.
 type BroadcastsAtStartup struct {
 	mu        sync.Mutex
-	remaining map[chainhash.Hash]map[blockchain.ScriptHashHex]bool
+	remaining map[chainhash.Hash]map[string]bool
 }
 
 // LoadBroadcasts snapshots the previous session so a late subscription response
@@ -200,7 +200,7 @@ func LoadBroadcasts(db DBInterface) (*BroadcastsAtStartup, error) {
 		if err != nil || len(hashes) == 0 {
 			return nil, err
 		}
-		pending := &BroadcastsAtStartup{remaining: make(map[chainhash.Hash]map[blockchain.ScriptHashHex]bool)}
+		pending := &BroadcastsAtStartup{remaining: make(map[chainhash.Hash]map[string]bool)}
 		for _, hash := range hashes {
 			info, err := tx.TxInfo(hash)
 			if err != nil {
@@ -209,15 +209,9 @@ func LoadBroadcasts(db DBInterface) (*BroadcastsAtStartup, error) {
 			if info.Tx == nil {
 				return nil, errp.Newf("missing cached broadcast %s", hash)
 			}
-			scripts := make(map[blockchain.ScriptHashHex]bool)
-			for _, in := range info.Tx.TxIn {
-				output, err := tx.KnownOutput(in.PreviousOutPoint)
-				if err != nil {
-					return nil, err
-				}
-				if output != nil {
-					scripts[getScriptHashHex(output)] = true
-				}
+			scripts, err := info.inputScripts(tx)
+			if err != nil {
+				return nil, err
 			}
 			for i := range info.Tx.TxOut {
 				output, err := tx.Output(wire.OutPoint{Hash: hash, Index: uint32(i)})
@@ -225,7 +219,7 @@ func LoadBroadcasts(db DBInterface) (*BroadcastsAtStartup, error) {
 					return nil, err
 				}
 				if output != nil {
-					scripts[getScriptHashHex(output)] = true
+					scripts[string(getScriptHashHex(output))] = true
 				}
 			}
 			pending.remaining[hash] = scripts
@@ -242,7 +236,7 @@ func (pending *BroadcastsAtStartup) AddressSynced(db DBInterface, address blockc
 	pending.mu.Lock()
 	defer pending.mu.Unlock()
 	for hash, scripts := range pending.remaining {
-		delete(scripts, address)
+		delete(scripts, string(address))
 		if len(scripts) != 0 {
 			continue
 		}

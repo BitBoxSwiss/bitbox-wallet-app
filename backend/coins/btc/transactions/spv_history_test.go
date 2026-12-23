@@ -128,3 +128,79 @@ func TestWithdrawnSpendAtStartup(t *testing.T) {
 		require.Empty(t, walletHistory(t, wallet))
 	})
 }
+
+// An outgoing record can verify before its funding receipt when the older proof is still pending.
+func TestReceiptProofPending(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+		recipient := signingAddress(t, signing.ScriptTypeP2WPKH, 1)
+		parent := newTx(chainhash.HashH(nil), 0, a, 1000)
+		child := newTx(parent.TxHash(), 0, recipient, 900)
+		signTestInput(t, child, 0, a, parent)
+		s := newSignatureTest(t)
+		s.blockchainMock.RegisterTxs(parent, child)
+		s.blockchainMock.On("GetMerkle", parent.TxHash(), 10).Return((*blockchain.GetMerkleResult)(nil), errors.New("timeout"))
+		s.blockAt(10, parent, child)
+		w := s.transactions
+		h := txHistory(parent, child)
+		h[0].Height, h[1].Height = 10, 10
+		for _, e := range h {
+			s.notifierMock.On("Put", e.TXHash[:]).Return(nil)
+		}
+		require.NoError(t, w.UpdateAddressHistory(a.PubkeyScriptHashHex(), h))
+		synctest.Wait()
+		list := walletHistory(t, w)
+		require.Len(t, list, 2)
+		require.Equal(t, accounts.SPVVerified, list[1].SPVStatus)
+		require.True(t, list.VerificationIncomplete())
+		require.Zero(t, list[1].Balance.BigInt().Sign())
+		// Withdrawing the height of a known funding receipt cannot make this
+		// incomplete history exportable either.
+		h[0].Height = 0
+		require.NoError(t, w.UpdateAddressHistory(a.PubkeyScriptHashHex(), h))
+		synctest.Wait()
+		require.True(t, walletHistory(t, w).VerificationIncomplete())
+	})
+}
+
+// If Electrum omits a known funding receipt, its verified spend keeps the
+// same direction, amount and fee. Only the return of the proven receipt
+// restores the historical balance. Its spent output stays unavailable.
+func TestWithdrawnFunding(t *testing.T) {
+	s := newSignatureTest(t)
+	a := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+	recipient := signingAddress(t, signing.ScriptTypeP2WPKH, 1)
+	parent := newTx(chainhash.HashH(nil), 0, a, 1000)
+	child := newTx(parent.TxHash(), 0, recipient, 600)
+	child.AddTxOut(wire.NewTxOut(300, a.PubkeyScript()))
+	signTestInput(t, child, 0, a, parent)
+	s.blockchainMock.RegisterTxs(parent, child)
+	s.blockAt(5, parent)
+	s.blockAt(10, child)
+	h := txHistory(parent, child)
+	h[1].Height = 10
+	s.updateAddressHistory(a, h)
+	s.notifierMock.On("Delete", h[0].TXHash[:]).Return(nil).Once()
+	s.updateAddressHistory(a, h[1:])
+	list := walletHistory(t, s.transactions)
+	require.Len(t, list, 1)
+	require.Equal(t, accounts.TxTypeSend, list[0].Type)
+	require.EqualValues(t, 600, list[0].Amount.BigInt().Int64())
+	require.NotNil(t, list[0].Fee)
+	require.EqualValues(t, 100, list[0].Fee.BigInt().Int64())
+	require.Equal(t, accounts.SPVVerified, list[0].SPVStatus)
+	require.True(t, list.VerificationIncomplete())
+	outputs, err := s.transactions.SpendableOutputs()
+	require.NoError(t, err)
+	require.Len(t, outputs, 1)
+	require.Contains(t, outputs, wire.OutPoint{Hash: child.TxHash(), Index: 1})
+
+	h[0].Height = 5
+	s.updateAddressHistory(a, h)
+	list = walletHistory(t, s.transactions)
+	require.False(t, list.VerificationIncomplete())
+	require.EqualValues(t, 300, list.LatestConfirmedBalance().BigInt().Int64())
+	balance, err := s.transactions.Balance()
+	require.NoError(t, err)
+	require.Equal(t, newBalance(300, 0), balance)
+}

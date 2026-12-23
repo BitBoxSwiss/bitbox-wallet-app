@@ -311,7 +311,7 @@ func (tx *Tx) insert(info, saved *transactions.DBTxInfo) error {
 		info.CreatedTimestamp, info.LocalChange = saved.CreatedTimestamp, saved.LocalChange
 		for i, out := range info.Tx.TxOut {
 			op := wire.OutPoint{Hash: info.TxHash, Index: uint32(i)}
-			known, err := tx.KnownOutput(op)
+			known, _, err := tx.KnownOutput(op)
 			if err != nil {
 				return err
 			}
@@ -674,17 +674,17 @@ func (tx *Tx) Output(outPoint wire.OutPoint) (*wire.TxOut, error) {
 }
 
 // KnownOutput implements transactions.DBTxInterface.
-func (tx *Tx) KnownOutput(outPoint wire.OutPoint) (*wire.TxOut, error) {
+func (tx *Tx) KnownOutput(outPoint wire.OutPoint) (*wire.TxOut, bool, error) {
 	output, err := tx.Output(outPoint)
 	if err != nil || output != nil {
-		return output, err
+		return output, false, err
 	}
 	output = &wire.TxOut{}
 	found, err := readJSON(tx.tx.Bucket([]byte(bucketRemovedOutputsKey)), []byte(outPoint.String()), output)
 	if err != nil || !found {
-		return nil, err
+		return nil, false, err
 	}
-	return output, nil
+	return output, true, nil
 }
 
 // Outputs implements transactions.DBTxInterface.

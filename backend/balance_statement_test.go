@@ -735,3 +735,39 @@ func TestCreateBalanceStatementPDFPagination(t *testing.T) {
 		})
 	}
 }
+
+// An unverified or withdrawn receipt can leave a negative or plausible positive
+// subtotal. Both block statements until resolved. Ordinary mempool payments
+// can still be ignored.
+func TestStatementNeedsCompleteHistory(t *testing.T) {
+	ts := time.Unix(600, 0)
+	fee := coinpkg.NewAmountFromInt64(100)
+	for _, prior := range []int64{0, 2000} {
+		receipt := &accounts.TransactionData{Type: accounts.TxTypeReceive, Amount: coinpkg.NewAmountFromInt64(1000)}
+		spend := &accounts.TransactionData{Height: 10, Timestamp: &ts, SPVStatus: accounts.SPVVerified, Type: accounts.TxTypeSend, Amount: coinpkg.NewAmountFromInt64(900), Fee: &fee}
+		txs := []*accounts.TransactionData{
+			{Height: 9, Timestamp: &ts, SPVStatus: accounts.SPVVerified, Type: accounts.TxTypeReceive, Amount: coinpkg.NewAmountFromInt64(prior)},
+			spend,
+		}
+		account := &accountsmock.InterfaceMock{TransactionsFunc: func() (accounts.OrderedTransactions, error) {
+			return accounts.NewOrderedTransactions(txs), nil
+		}}
+		spend.MissingFunding = true
+		_, err := balanceAtSnapshotDate(account, time.Now())
+		require.ErrorIs(t, err, errTransactionVerificationIncomplete)
+		spend.MissingFunding = false
+		txs = append(txs, receipt)
+		for _, status := range []accounts.SPVStatus{accounts.SPVAwaiting, accounts.SPVFailed} {
+			receipt.SPVStatus = status
+			_, err := balanceAtSnapshotDate(account, time.Now())
+			require.ErrorIs(t, err, errTransactionVerificationIncomplete)
+		}
+		receipt.Height = 10
+		receipt.Timestamp = &ts
+		receipt.SPVStatus = accounts.SPVVerified
+		txs = append(txs, &accounts.TransactionData{Type: accounts.TxTypeReceive, Amount: coinpkg.NewAmountFromInt64(500), SPVStatus: accounts.SPVUnconfirmed})
+		amount, err := balanceAtSnapshotDate(account, time.Now())
+		require.NoError(t, err)
+		require.Equal(t, coinpkg.NewAmountFromInt64(prior), amount)
+	}
+}

@@ -55,7 +55,7 @@ func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.M
 	var inputTotal btcutil.Amount
 	hasTaproot := false
 	for index, txIn := range tx.TxIn {
-		output, err := dbTx.KnownOutput(txIn.PreviousOutPoint)
+		output, _, err := dbTx.KnownOutput(txIn.PreviousOutPoint)
 		if err != nil {
 			return err
 		}

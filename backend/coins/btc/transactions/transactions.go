@@ -245,7 +245,7 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 					continue
 				}
 				outPoint := wire.OutPoint{Hash: txHash, Index: uint32(index)}
-				output, err := dbTx.KnownOutput(outPoint)
+				output, _, err := dbTx.KnownOutput(outPoint)
 				if err != nil {
 					return err
 				}
@@ -333,11 +333,14 @@ func (transactions *Transactions) txInfo(
 	var sumOurInputs btcutil.Amount
 	var result btcutil.Amount
 	allInputsOurs := true
+	missingFunding := false
 	for _, txIn := range txInfo.Tx.TxIn {
-		spentOut, err := dbTx.Output(txIn.PreviousOutPoint)
+		spentOut, removed, err := dbTx.KnownOutput(txIn.PreviousOutPoint)
 		if err != nil {
-			return nil, errp.WithMessage(err, "Output() failed")
+			return nil, err
 		}
+		// A withdrawn receipt still identifies our input but leaves a gap in the balance history.
+		missingFunding = missingFunding || removed
 		if spentOut != nil {
 			if err := transactions.addAmount(&sumOurInputs, spentOut.Value); err != nil {
 				return nil, err
@@ -444,6 +447,7 @@ func (transactions *Transactions) txInfo(
 		NumConfirmationsComplete: numConfirmationsComplete,
 		Height:                   confirmation.Height,
 		SPVStatus:                confirmation.Status,
+		MissingFunding:           missingFunding,
 		Status:                   status,
 		Type:                     txType,
 		Amount:                   coin.NewAmountFromInt64(int64(result)),
@@ -467,6 +471,7 @@ func (transactions *Transactions) Transactions(
 			return nil, err
 		}
 		txs := []*accounts.TransactionData{}
+		confirmedInputs := map[chainhash.Hash]bool{}
 		txHashes, err := dbTx.Transactions()
 		if err != nil {
 			return nil, err
@@ -485,7 +490,21 @@ func (transactions *Transactions) Transactions(
 				txData.Fee = nil
 				txData.FeeRatePerKb = nil
 			}
+			// Settled legacy spends contribute to the confirmed balance even
+			// though they have no SPV status.
+			if txData.Height > 0 && txData.Status != accounts.TxStatusFailed {
+				for _, input := range txInfo.Tx.TxIn {
+					confirmedInputs[input.PreviousOutPoint.Hash] = true
+				}
+			}
 			txs = append(txs, txData)
+		}
+		// An included spend proves its funding cannot be a mempool-only
+		// payment, even if the server withdraws the parent's height.
+		for i, hash := range txHashes {
+			if txs[i].SPVStatus == accounts.SPVUnconfirmed && confirmedInputs[hash] {
+				txs[i].SPVStatus = accounts.SPVAwaiting
+			}
 		}
 		return accounts.NewOrderedTransactions(txs), nil
 	})
