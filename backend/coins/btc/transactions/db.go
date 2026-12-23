@@ -12,12 +12,22 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+// Inclusion is absent only for settled historical transactions.
+// BlockHash binds either outcome to the header used to check the proof.
+type Inclusion struct {
+	Height    int             `json:"height,omitempty"`
+	BlockHash *chainhash.Hash `json:"blockHash,omitempty"`
+	Failed    bool            `json:"failed,omitempty"`
+}
+
 // DBTxInfo contains data stored for a wallet transaction.
 type DBTxInfo struct {
 	Tx               *wire.MsgTx     `json:"Tx"`
 	Height           int             `json:"Height"`
 	Addresses        map[string]bool `json:"addresses"`
-	Verified         *bool           `json:"Verified"`
+	Verified         *bool           `json:"Verified,omitempty"`     // Historical verification result.
+	LegacyHeight     int             `json:"legacyHeight,omitempty"` // Previously verified height until a proof binds it to a block.
+	Inclusion        *Inclusion      `json:"inclusion,omitempty"`
 	HeaderTimestamp  *time.Time      `json:"ts"`
 	CreatedTimestamp *time.Time      `json:"created"`
 
@@ -25,6 +35,15 @@ type DBTxInfo struct {
 	// is faster to access it this way than to recompute it.  It is not serialized and stored in the
 	// database.
 	TxHash chainhash.Hash `json:"-"`
+}
+
+// ProofHeight falls back to the historical height if Electrum withdraws
+// a confirmation before we have bound it to a block on the active chain.
+func (info *DBTxInfo) ProofHeight() int {
+	if info.Height > 0 {
+		return info.Height
+	}
+	return info.LegacyHeight
 }
 
 // DBTxInterface needs to be implemented to persist all wallet/transaction related data.
@@ -56,8 +75,9 @@ type DBTxInterface interface {
 	// UnverifiedTransactions retrieves all stored transaction hashes of unverified transactions.
 	UnverifiedTransactions() ([]chainhash.Hash, error)
 
-	// MarkTxVerified marks a tx as verified. Stores timestamp of the header this tx appears in.
-	MarkTxVerified(txHash chainhash.Hash, headerTimestamp time.Time) error
+	// CheckedTransactions lists SPV records bound to a block for reorg reconciliation.
+	CheckedTransactions() ([]chainhash.Hash, error)
+	SetInclusion(chainhash.Hash, Inclusion) error
 
 	Spenders(wire.OutPoint) ([]chainhash.Hash, error)
 

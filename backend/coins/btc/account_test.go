@@ -360,16 +360,13 @@ func putWalletTransaction(
 	t.Helper()
 	err := transactions.DBUpdate(account.db, func(dbTx transactions.DBTxInterface) error {
 		txHash := tx.TxHash()
-		if err := dbTx.PutTx(txHash, tx, height, nil); err != nil {
+		if err := dbTx.PutTx(txHash, tx, height, timestamp); err != nil {
 			return err
 		}
 		for _, scriptHash := range scriptHashes {
 			if err := dbTx.AddAddressToTx(txHash, scriptHash); err != nil {
 				return err
 			}
-		}
-		if timestamp != nil {
-			return dbTx.MarkTxVerified(txHash, *timestamp)
 		}
 		return nil
 	})

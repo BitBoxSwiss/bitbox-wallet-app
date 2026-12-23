@@ -195,7 +195,7 @@ func TestWalletInputSignaturesLateParent(t *testing.T) {
 }
 
 // A valid conflicting spender must not hide an invalid cached spend from verification when the
-// parent arrives. The single-spender input index is insufficient to find every affected transaction.
+// parent arrives. All competing spends must be checked.
 func TestWalletInputSignaturesConflictingSpenders(t *testing.T) {
 	s := newSignatureTest(t)
 	address := signingAddress(t, signing.ScriptTypeP2WPKH, 0)

@@ -22,7 +22,8 @@ import (
 
 const (
 	bucketTransactionsKey           = "transactions"
-	bucketUnverifiedTransactionsKey = "unverifiedTransactions"
+	bucketUnverifiedTransactionsKey = "spvPending"
+	bucketChecked                   = "spvChecked"
 	bucketInputsKey                 = "inputs"
 	bucketOutputsKey                = "outputs"
 	bucketRemovedOutputsKey         = "removedOutputs"
@@ -41,7 +42,126 @@ func NewDB(filename string) (*DB, error) {
 	if err != nil {
 		return nil, errp.WithStack(err)
 	}
+	if err := db.Update(migrateSPV); err != nil {
+		_ = db.Close()
+		return nil, errp.WithMessage(err, "migrating transaction verification")
+	}
 	return &DB{db: db}, nil
+}
+
+// Rebuild the input index and select legacy transactions for verification in
+// one write transaction. A replacement could leave a missing or stale spender.
+func migrateSPV(db *bbolt.Tx) error {
+	config, err := db.CreateBucketIfNotExists([]byte(bucketConfigKey))
+	if err != nil {
+		return err
+	}
+	const version = 2
+	key := []byte("spvMigrated")
+	if v := config.Get(key); len(v) > 0 && v[0] >= version {
+		return nil
+	}
+	if db.Bucket([]byte(bucketInputsKey)) != nil {
+		if err := db.DeleteBucket([]byte(bucketInputsKey)); err != nil {
+			return err
+		}
+	}
+	tx := &Tx{tx: db}
+	hashes, err := tx.Transactions()
+	if err != nil {
+		return err
+	}
+	// Decide from the original records before changing any of them. A pending
+	// or unverified spend reserves its inputs but cannot settle its parents.
+	unresolved := make(map[chainhash.Hash]bool)
+	for _, hash := range hashes {
+		info, err := tx.TxInfo(hash)
+		if err != nil {
+			return err
+		}
+		if info.Tx == nil {
+			continue
+		}
+		if err := tx.indexInputs(hash, info.Tx); err != nil {
+			return err
+		}
+		verified := info.LegacyHeight > 0
+		if proof := info.Inclusion; proof != nil {
+			verified = proof.BlockHash != nil && !proof.Failed
+		}
+		if !verified {
+			unresolved[hash] = true
+			for _, in := range info.Tx.TxIn {
+				unresolved[in.PreviousOutPoint.Hash] = true
+			}
+		}
+	}
+	for _, hash := range hashes {
+		info, err := tx.TxInfo(hash)
+		if err != nil {
+			return err
+		}
+		if info.Inclusion != nil || info.Tx == nil {
+			continue
+		}
+		if unresolved[hash] || tx.hasUnspentOutput(info) {
+			if err := tx.requireProof(info); err != nil {
+				return err
+			}
+		}
+	}
+	return config.Put(key, []byte{version})
+}
+
+func (tx *Tx) hasUnspentOutput(info *transactions.DBTxInfo) bool {
+	outputs := tx.tx.Bucket([]byte(bucketOutputsKey))
+	if outputs == nil {
+		return false
+	}
+	inputs := tx.tx.Bucket([]byte(bucketInputsKey))
+	for index := range info.Tx.TxOut {
+		op := wire.OutPoint{Hash: info.TxHash, Index: uint32(index)}
+		key := []byte(op.String())
+		if outputs.Get(key) != nil && (inputs == nil || inputs.Get(key) == nil) {
+			return true
+		}
+	}
+	return false
+}
+
+// A history update can expose an output that was spent or unknown at upgrade.
+func (tx *Tx) checkFunding(hash chainhash.Hash) error {
+	info, err := tx.TxInfo(hash)
+	if err != nil || info.Inclusion != nil || info.Tx == nil {
+		return err
+	}
+	if tx.hasUnspentOutput(info) {
+		return tx.requireProof(info)
+	}
+	return nil
+}
+
+// A settled spend can lose its confirmation after migration. Its wallet
+// inputs then need their own proofs even while the spend still reserves them.
+func (tx *Tx) checkParents(msg *wire.MsgTx) error {
+	for _, in := range msg.TxIn {
+		parent, err := tx.TxInfo(in.PreviousOutPoint.Hash)
+		if err != nil {
+			return err
+		}
+		if parent.Tx != nil && parent.Inclusion == nil {
+			if err := tx.requireProof(parent); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (tx *Tx) requireProof(info *transactions.DBTxInfo) error {
+	info.Inclusion = &transactions.Inclusion{}
+	info.HeaderTimestamp = nil
+	return tx.save(info)
 }
 
 // Begin implements transactions.Begin.
@@ -116,6 +236,7 @@ func (tx *Tx) modifyTx(key []byte, f func(value *transactions.DBTxInfo)) error {
 	if !found {
 		now := time.Now()
 		walletTx.CreatedTimestamp = &now
+		walletTx.Inclusion = &transactions.Inclusion{}
 	}
 	f(walletTx)
 	return writeJSON(bucketTransactions, key, walletTx)
@@ -129,28 +250,59 @@ func (tx *Tx) TxInfo(txHash chainhash.Hash) (
 	if _, err := readJSON(bucketTransactions, txHash[:], walletTx); err != nil {
 		return nil, err
 	}
+	if walletTx.Verified != nil && *walletTx.Verified && walletTx.Height > 0 {
+		walletTx.LegacyHeight = walletTx.Height
+	}
+	walletTx.Verified = nil
 	walletTx.TxHash = txHash
 	return walletTx, nil
 }
 
-// PutTx implements transactions.DBTxInterface.
-func (tx *Tx) PutTx(txHash chainhash.Hash, msgTx *wire.MsgTx, height int, headerTimestamp *time.Time) error {
-	if err := tx.indexInputs(txHash, msgTx); err != nil {
-		return err
-	}
-	var verified *bool
-	err := tx.modifyTx(txHash[:], func(walletTx *transactions.DBTxInfo) {
-		verified = walletTx.Verified
-		walletTx.Tx = msgTx
-		walletTx.Height = height
-		if headerTimestamp != nil {
-			walletTx.HeaderTimestamp = headerTimestamp
-		}
-	})
+// PutTx updates the reported height. A server cannot withdraw a valid local proof.
+func (tx *Tx) PutTx(hash chainhash.Hash, msgTx *wire.MsgTx, height int, headerTimestamp *time.Time) error {
+	info, err := tx.TxInfo(hash)
 	if err != nil {
 		return err
 	}
-	return tx.index(bucketUnverifiedTransactionsKey, txHash, verified == nil)
+	changed := info.Tx != nil && height != info.Height
+	if info.Tx == nil {
+		if err := tx.indexInputs(hash, msgTx); err != nil {
+			return err
+		}
+		now := time.Now()
+		info.CreatedTimestamp = &now
+		info.Inclusion = &transactions.Inclusion{}
+	}
+	info.Tx, info.Height = msgTx, height
+	if headerTimestamp != nil {
+		info.HeaderTimestamp = headerTimestamp
+	}
+	if changed && (info.Inclusion == nil || info.Inclusion.BlockHash == nil || info.Inclusion.Failed) {
+		if err := tx.checkParents(msgTx); err != nil {
+			return err
+		}
+		return tx.requireProof(info)
+	}
+	return tx.save(info)
+}
+
+// save keeps the transaction and both proof indexes in the same write transaction.
+func (tx *Tx) save(info *transactions.DBTxInfo) error {
+	bucket, err := tx.tx.CreateBucketIfNotExists([]byte(bucketTransactionsKey))
+	if err != nil {
+		return err
+	}
+	hash := info.TxHash
+	if err := writeJSON(bucket, hash[:], info); err != nil {
+		return err
+	}
+	proof := info.Inclusion
+	checked := proof != nil && proof.BlockHash != nil
+	pending := proof != nil && info.ProofHeight() > 0 && (!checked || proof.Failed)
+	if err := tx.index(bucketUnverifiedTransactionsKey, hash, pending); err != nil {
+		return err
+	}
+	return tx.index(bucketChecked, hash, checked)
 }
 
 func (tx *Tx) index(name string, hash chainhash.Hash, present bool) error {
@@ -186,7 +338,7 @@ func (tx *Tx) DeleteTx(hash chainhash.Hash) error {
 			}
 		}
 	}
-	for _, name := range []string{bucketUnverifiedTransactionsKey, bucketTransactionsKey} {
+	for _, name := range []string{bucketUnverifiedTransactionsKey, bucketChecked, bucketTransactionsKey} {
 		if err := tx.index(name, hash, false); err != nil {
 			return err
 		}
@@ -238,20 +390,32 @@ func (tx *Tx) UnverifiedTransactions() ([]chainhash.Hash, error) {
 	return getTransactions(tx.tx.Bucket([]byte(bucketUnverifiedTransactionsKey)))
 }
 
-// MarkTxVerified implements transactions.DBTxInterface.
-func (tx *Tx) MarkTxVerified(txHash chainhash.Hash, headerTimestamp time.Time) error {
-	bucketUnverifiedTransactions, err := tx.tx.CreateBucketIfNotExists([]byte(bucketUnverifiedTransactionsKey))
-	if err != nil {
-		return errp.WithStack(err)
+// CheckedTransactions implements transactions.DBTxInterface.
+func (tx *Tx) CheckedTransactions() ([]chainhash.Hash, error) {
+	return getTransactions(tx.tx.Bucket([]byte(bucketChecked)))
+}
+
+// SetInclusion updates an existing transaction and its verification indexes.
+func (tx *Tx) SetInclusion(hash chainhash.Hash, result transactions.Inclusion) error {
+	info, err := tx.TxInfo(hash)
+	if err != nil || info.Inclusion == nil || info.Tx == nil {
+		return err
 	}
-	if err := bucketUnverifiedTransactions.Delete(txHash[:]); err != nil {
-		return errp.WithStack(err)
+	if result.BlockHash != nil {
+		result.Height = info.ProofHeight()
+		if result.Height <= 0 {
+			return nil
+		}
 	}
-	return tx.modifyTx(txHash[:], func(walletTx *transactions.DBTxInfo) {
-		truth := true
-		walletTx.Verified = &truth
-		walletTx.HeaderTimestamp = &headerTimestamp
-	})
+	if result.BlockHash == nil || result.Failed {
+		if err := tx.checkParents(info.Tx); err != nil {
+			return err
+		}
+	} else {
+		info.LegacyHeight = 0
+	}
+	info.Inclusion = &result
+	return tx.save(info)
 }
 
 // Spenders reads packed transaction IDs. A single ID is also the historical input format.
@@ -283,7 +447,10 @@ func (tx *Tx) writeSpenders(op wire.OutPoint, spenders []chainhash.Hash) error {
 	}
 	key := []byte(op.String())
 	if len(spenders) == 0 {
-		return b.Delete(key)
+		if err := b.Delete(key); err != nil {
+			return err
+		}
+		return tx.checkFunding(op.Hash)
 	}
 	var data []byte
 	for _, hash := range spenders {
@@ -329,7 +496,10 @@ func (tx *Tx) PutOutput(outPoint wire.OutPoint, txOut *wire.TxOut) error {
 	if err != nil {
 		return errp.WithStack(err)
 	}
-	return writeJSON(bucketOutputs, []byte(outPoint.String()), txOut)
+	if err := writeJSON(bucketOutputs, []byte(outPoint.String()), txOut); err != nil {
+		return err
+	}
+	return tx.checkFunding(outPoint.Hash)
 }
 
 // Output implements transactions.DBTxInterface.

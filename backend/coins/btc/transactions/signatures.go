@@ -13,35 +13,29 @@ import (
 )
 
 // verifyHistorySignatures checks newly added history entries and cached spenders of newly discovered
-// wallet outputs. The input index only records one spender per output, so we inspect all cached
-// transactions when outputs are discovered to cover conflicting spends as well.
+// wallet outputs, including every transaction spending a contested output.
 func (transactions *Transactions) verifyHistorySignatures(
 	dbTx DBTxInterface,
 	txsToCheck map[chainhash.Hash]*wire.MsgTx,
 	newOutputs map[wire.OutPoint]struct{},
 ) error {
-	if len(newOutputs) > 0 {
-		txHashes, err := dbTx.Transactions()
+	for op := range newOutputs {
+		spenders, err := dbTx.Spenders(op)
 		if err != nil {
 			return err
 		}
-		for _, txHash := range txHashes {
-			if _, ok := txsToCheck[txHash]; ok {
+		for _, hash := range spenders {
+			if _, ok := txsToCheck[hash]; ok {
 				continue
 			}
-			txInfo, err := dbTx.TxInfo(txHash)
+			info, err := dbTx.TxInfo(hash)
 			if err != nil {
 				return err
 			}
-			if txInfo.Tx == nil {
-				return errp.Newf("missing transaction %s", txHash)
+			if info.Tx == nil {
+				return errp.Newf("missing transaction %s", hash)
 			}
-			for _, txIn := range txInfo.Tx.TxIn {
-				if _, ok := newOutputs[txIn.PreviousOutPoint]; ok {
-					txsToCheck[txHash] = txInfo.Tx
-					break
-				}
-			}
+			txsToCheck[hash] = info.Tx
 		}
 	}
 	for _, tx := range txsToCheck {

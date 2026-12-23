@@ -338,7 +338,11 @@ func (account *Account) Initialize() error {
 	account.SetOffline(account.coin.Blockchain().ConnectionError())
 	theHeaders := account.coin.Headers()
 	account.transactions = transactions.NewTransactions(
-		account.coin.Net(), account.db, theHeaders, account.Synchronizer,
+		account.coin.Net(), account.db, theHeaders, func() {
+			if account.Synced() {
+				account.Notify(observable.Event{Subject: string(accountsTypes.EventSyncDone), Action: action.Replace})
+			}
+		},
 		account.coin.Blockchain(), account.notifier, account.log)
 
 	for _, signingConfiguration := range signingConfigurations {

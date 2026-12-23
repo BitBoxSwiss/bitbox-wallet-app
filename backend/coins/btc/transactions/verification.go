@@ -3,110 +3,193 @@
 package transactions
 
 import (
+	"errors"
+	"time"
+
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/headers"
+	btcd "github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 )
 
 func (transactions *Transactions) onHeadersEvent(event headers.Event) {
-	switch event {
-	case headers.EventSynced:
-		transactions.verifyTransactions()
-	case headers.EventNewTip:
-		done := transactions.synchronizer.IncRequestsCounter()
-		transactions.headersTipHeight = transactions.headers.TipHeight()
-		done()
+	if transactions.isClosed() {
+		return
 	}
+	if event == headers.EventSyncing {
+		_, tip, err := transactions.headers.VerifiedHeaderByHeight(0)
+		if err != nil || tip < 0 {
+			return
+		}
+	}
+	if event == headers.EventReorg || transactions.deferredReconcile.Swap(false) {
+		transactions.reconcileProofs(event == headers.EventReorg)
+	}
+	transactions.onChange()
+	transactions.wakeVerifier()
 }
 
-func (transactions *Transactions) unverifiedTransactions() (map[chainhash.Hash]int, error) {
-	return DBView(transactions.db, func(dbTx DBTxInterface) (map[chainhash.Hash]int, error) {
-		unverifiedTransactions, err := dbTx.UnverifiedTransactions()
+// A withdrawal and a reorg can arrive in either order. Recheck the binding and
+// remove a withdrawn spend in the same transaction that releases its inputs.
+func (transactions *Transactions) reconcileProofs(reorg bool) {
+	var removed []chainhash.Hash
+	err := DBUpdate(transactions.db, func(db DBTxInterface) error {
+		checked, err := db.CheckedTransactions()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		result := map[chainhash.Hash]int{}
-		for _, txHash := range unverifiedTransactions {
-			txInfo, err := dbTx.TxInfo(txHash)
+		for _, hash := range checked {
+			info, err := db.TxInfo(hash)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if txInfo.Tx == nil {
-				transactions.log.Warning("Transaction body missing")
+			proof := info.Inclusion
+			if proof == nil || proof.BlockHash == nil {
 				continue
 			}
-			if txInfo.Tx.TxHash() != txHash {
-				transactions.handleTxInclusionVerificationFailed(txHash, "Transaction hash verification failed")
+			header, tip, err := transactions.headers.VerifiedHeaderByHeight(proof.Height)
+			if err != nil {
+				return err
+			}
+			// The local cache may still be catching up at startup. Only a
+			// validated reorg can orphan a block above the current local tip.
+			if tip < 0 || header == nil && !reorg {
+				transactions.deferredReconcile.Store(true)
 				continue
 			}
-			result[txHash] = txInfo.Height
+			if header != nil && header.BlockHash() == *proof.BlockHash {
+				continue
+			}
+			// A rejected proof never established that the spend was in the orphaned block.
+			if len(info.Addresses) == 0 && info.Height == 0 && !proof.Failed {
+				if err := db.DeleteTx(hash); err != nil {
+					return err
+				}
+				removed = append(removed, hash)
+			} else if err := db.SetInclusion(hash, Inclusion{}); err != nil {
+				return err
+			}
 		}
-		return result, nil
+		return nil
 	})
-}
-
-func hashMerkleRoot(merkle []blockchain.TXHash, start chainhash.Hash, pos int) chainhash.Hash {
-	for i := 0; i < len(merkle); i++ {
-		if (uint32(pos)>>uint32(i))&1 == 0 {
-			start = chainhash.DoubleHashH(append(start[:], merkle[i][:]...))
-		} else {
-			start = chainhash.DoubleHashH(append(merkle[i][:], start[:]...))
+	if err != nil {
+		if !transactions.isClosed() {
+			transactions.log.WithError(err).Error("reconciling inclusion proofs")
+		}
+		return
+	}
+	for _, hash := range removed {
+		if err := transactions.notifier.Delete(hash[:]); err != nil {
+			transactions.log.WithError(err).Error("deleting orphan notification")
 		}
 	}
-	return start
 }
 
-func (transactions *Transactions) handleTxInclusionVerificationFailed(txHash chainhash.Hash, reason string) {
-	transactions.log.WithField("txHash", txHash.String()).Warning(reason)
-}
-
-func (transactions *Transactions) verifyTransactions() {
-	unverifiedTransactions, err := transactions.unverifiedTransactions()
-	if err != nil {
-		transactions.log.WithError(err).Error("unverifiedTransactions")
-		return
+// A 64-byte stripped transaction with nonempty inputs and outputs has exactly one of each.
+// Its fixed fields take 60 bytes, leaving four bytes for the two scripts.
+func couldBeTransaction(pair [64]byte) bool {
+	const inputCount = 4
+	const scriptSigLength = inputCount + 1 + 36
+	scriptSig := int(pair[scriptSigLength])
+	if pair[inputCount] != 1 || scriptSig > 4 {
+		return false
 	}
-	transactions.log.Debugf("verifying %d transactions", len(unverifiedTransactions))
-	for txHash, height := range unverifiedTransactions {
-		go transactions.verifyTransaction(txHash, height)
-	}
+	outputCount := scriptSigLength + 1 + scriptSig + 4
+	scriptPubKeyLength := outputCount + 1 + 8
+	return pair[outputCount] == 1 && int(pair[scriptPubKeyLength]) == 4-scriptSig
 }
 
-func (transactions *Transactions) verifyTransaction(txHash chainhash.Hash, height int) {
-	if height <= 0 {
-		return
+func checkProof(tx *wire.MsgTx, hash chainhash.Hash, header *wire.BlockHeader, proof *blockchain.GetMerkleResult) accounts.SPVStatus {
+	if proof.Pos < 0 || len(proof.Merkle) > 32 {
+		return accounts.SPVFailed
+	}
+	if (proof.Pos == 0) != btcd.IsCoinBaseTx(tx) {
+		return accounts.SPVFailed
+	}
+	pos := proof.Pos
+	ambiguous := false
+	for _, sibling := range proof.Merkle {
+		left, right := hash, chainhash.Hash(sibling)
+		if pos&1 == 1 {
+			left, right = right, left
+		}
+		var pair [64]byte
+		copy(pair[:32], left[:])
+		copy(pair[32:], right[:])
+		ambiguous = ambiguous || couldBeTransaction(pair)
+		hash = chainhash.DoubleHashH(pair[:])
+		pos >>= 1
+	}
+	if pos != 0 || hash != header.MerkleRoot {
+		return accounts.SPVFailed
+	}
+	if ambiguous {
+		return accounts.SPVAwaiting
+	}
+	return accounts.SPVVerified
+}
+
+func (transactions *Transactions) verifyTransaction(hash chainhash.Hash, retry proofRetry) proofRetry {
+	info, err := DBView(transactions.db, func(db DBTxInterface) (*DBTxInfo, error) { return db.TxInfo(hash) })
+	if err != nil || info.Tx == nil || info.Inclusion == nil {
+		return proofRetry{}
+	}
+	height := info.ProofHeight()
+	if height <= 0 || info.Tx.TxHash() != hash {
+		return proofRetry{}
 	}
 	header, _, err := transactions.headers.VerifiedHeaderByHeight(height)
-	if err != nil {
-		// TODO
-		transactions.log.WithError(err).Error("VerifiedHeaderByHeight")
-		return
+	if err != nil || header == nil {
+		return proofRetry{}
 	}
-	if header == nil {
-		transactions.log.Warningf("Header not yet synced to %d, couldn't verify tx", height)
-		return
+	block := header.BlockHash()
+	if retry.block != block || retry.height != height {
+		retry = proofRetry{block: block, height: height}
+	} else if time.Now().Before(retry.next) {
+		return retry
 	}
-
-	done := transactions.synchronizer.IncRequestsCounter()
-	defer done()
-
-	merkle, err := transactions.blockchain.GetMerkle(txHash, height)
-	if err != nil {
-		// TODO
-		transactions.log.WithError(err).Error("GetMerkle")
-		return
+	// A 64-byte stripped transaction cannot be distinguished from an internal node by this proof.
+	if info.Tx.SerializeSizeStripped() == 64 {
+		return proofRetry{}
 	}
-	expectedMerkleRoot := hashMerkleRoot(merkle.Merkle, txHash, merkle.Pos)
-	if expectedMerkleRoot != header.MerkleRoot {
-		transactions.handleTxInclusionVerificationFailed(txHash, "Merkle root verification failed")
-		return
+	proof, err := transactions.blockchain.GetMerkle(hash, height)
+	status := accounts.SPVFailed
+	if err == nil && proof != nil {
+		status = checkProof(info.Tx, hash, header, proof)
+	} else if !errors.Is(err, blockchain.ErrInvalidMerkleProof) {
+		return retry.later()
 	}
-	transactions.log.Debugf("Merkle root verification succeeded")
-
-	err = DBUpdate(transactions.db, func(dbTx DBTxInterface) error {
-		return dbTx.MarkTxVerified(txHash, header.Timestamp)
+	if status == accounts.SPVAwaiting {
+		return proofRetry{}
+	}
+	failed := status == accounts.SPVFailed
+	if transactions.isClosed() {
+		return proofRetry{}
+	}
+	changed := false
+	err = DBUpdate(transactions.db, func(db DBTxInterface) error {
+		current, err := db.TxInfo(hash)
+		if err != nil || current.Tx == nil || current.ProofHeight() != height || current.Inclusion == nil {
+			return err
+		}
+		active, _, err := transactions.headers.VerifiedHeaderByHeight(height)
+		if err != nil || active == nil || active.BlockHash() != block {
+			return err
+		}
+		if current.Inclusion.BlockHash != nil && *current.Inclusion.BlockHash == block && current.Inclusion.Failed == failed {
+			return nil
+		}
+		changed = true
+		return db.SetInclusion(hash, Inclusion{BlockHash: &block, Failed: failed})
 	})
 	if err != nil {
-		transactions.log.WithError(err).Error("MarkTXVerified")
+		transactions.log.WithError(err).Error("saving inclusion proof")
+		return retry.later()
 	}
+	if changed && !transactions.isClosed() {
+		transactions.onChange()
+	}
+	return proofRetry{}
 }
