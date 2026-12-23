@@ -15,7 +15,8 @@ ifneq ($(filter-out envinit gomobileinit dockerinit,$(or $(MAKECMDGOALS),default
 # - genassets.sh/rcc: embedded resource timestamps.
 # - FPM .deb packaging: archive entry timestamps and generated metadata.
 # - .rpm packaging: build time and file timestamps.
-export SOURCE_DATE_EPOCH := $(shell sh "$(ENV_MK_ROOT)/scripts/source-date-epoch.sh")
+override SOURCE_DATE_EPOCH := $(shell sh "$(ENV_MK_ROOT)/scripts/source-date-epoch.sh")
+export SOURCE_DATE_EPOCH
 ifeq ($(SOURCE_DATE_EPOCH),)
 $(error Could not determine the source date epoch)
 endif

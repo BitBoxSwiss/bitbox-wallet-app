@@ -47,7 +47,7 @@ class SourceDateEpochTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Could not determine the source date epoch", result.stderr)
 
-    # Relative includes at each build depth must resolve a checkout path containing spaces.
+    # Each build depth must use the checkout timestamp even with spaces or a command-line override.
     def test_checkout_with_spaces(self):
         renamed = self.root.with_name("BitBox App")
         self.root.rename(renamed)
@@ -65,10 +65,11 @@ class SourceDateEpochTests(unittest.TestCase):
                     "print-epoch:\n"
                     '\t@printf "%s %s\\n" "$(APP_VERSION)" "$$SOURCE_DATE_EPOCH"\n'
                 )
-                result = self.make("-f", "print-epoch.mk", "print-epoch", cwd=cwd)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "1.2.3 1770000000\n")
-                self.assertEqual(result.stderr, "")
+                for args in ((), ("SOURCE_DATE_EPOCH=0",)):
+                    result = self.make("-f", "print-epoch.mk", "print-epoch", *args, cwd=cwd)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "1.2.3 1770000000\n")
+                    self.assertEqual(result.stderr, "")
 
     # Inherited Git paths must not substitute a different repository's commit timestamp.
     def test_inherited_git_paths(self):
