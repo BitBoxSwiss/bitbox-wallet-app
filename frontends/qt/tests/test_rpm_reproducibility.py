@@ -36,7 +36,8 @@ class RpmReproducibilityTests(unittest.TestCase):
             nodes = [stage, *stage.rglob("*")]
             digests = []
 
-            for mtime, tz in ((1610000000, "Pacific/Honolulu"), (1800000000, "Asia/Tokyo")):
+            # POSIX offsets stay distinct even when the build image lacks timezone data.
+            for mtime, tz in ((1610000000, "HST10"), (1800000000, "JST-9")):
                 with self.subTest(mtime=mtime, tz=tz):
                     for node in nodes:
                         os.utime(node, (mtime, mtime), follow_symlinks=False)
