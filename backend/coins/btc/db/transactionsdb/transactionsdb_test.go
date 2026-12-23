@@ -323,15 +323,15 @@ func TestInput(t *testing.T) {
 		})
 
 		// does not exist yet
-		input, err := tx.Input(outpoint1)
+		input, err := tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 
 		// no-op, does not exist yet
-		require.NoError(t, tx.DeleteInput(outpoint1))
+		require.NoError(t, tx.deleteInput(outpoint1, txhash1))
 
-		require.NoError(t, tx.PutInput(outpoint1, txhash1))
-		require.NoError(t, tx.PutInput(outpoint2, txhash2))
+		require.NoError(t, tx.putInput(outpoint1, txhash1))
+		require.NoError(t, tx.putInput(outpoint2, txhash2))
 
 		// Test actual db store against fixtures to ensure compatibility does not break
 		require.Equal(t,
@@ -343,16 +343,16 @@ func TestInput(t *testing.T) {
 			hex.EncodeToString(getRawValue(tx, "inputs", []byte("6666666666666666666666666666666666666666666666666666666666666666:32"))),
 		)
 
-		input, err = tx.Input(outpoint1)
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
-		require.Equal(t, &txhash1, input)
+		require.Equal(t, []chainhash.Hash{txhash1}, input)
 
-		input, err = tx.Input(outpoint2)
+		input, err = tx.Spenders(outpoint2)
 		require.NoError(t, err)
-		require.Equal(t, &txhash2, input)
+		require.Equal(t, []chainhash.Hash{txhash2}, input)
 
-		require.NoError(t, tx.DeleteInput(outpoint1))
-		input, err = tx.Input(outpoint1)
+		require.NoError(t, tx.deleteInput(outpoint1, txhash1))
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 	})
@@ -360,24 +360,24 @@ func TestInput(t *testing.T) {
 
 func TestInputQuick(t *testing.T) {
 	testTx(func(tx *Tx) {
-		allOutpoints := []wire.OutPoint{}
+		allOutpoints := map[wire.OutPoint]chainhash.Hash{}
 		f := func(outPoint wire.OutPoint, expectedTxHash chainhash.Hash) bool {
-			if err := tx.PutInput(outPoint, expectedTxHash); err != nil {
+			if err := tx.putInput(outPoint, expectedTxHash); err != nil {
 				return false
 			}
-			allOutpoints = append(allOutpoints, outPoint)
-			txHash, err := tx.Input(outPoint)
+			allOutpoints[outPoint] = expectedTxHash
+			txHash, err := tx.Spenders(outPoint)
 			if err != nil {
 				return false
 			}
-			return reflect.DeepEqual(&expectedTxHash, txHash)
+			return reflect.DeepEqual([]chainhash.Hash{expectedTxHash}, txHash)
 		}
 		require.NoError(t, quick.Check(f, nil))
 
-		for _, outPoint := range allOutpoints {
+		for outPoint, spender := range allOutpoints {
 			t.Run("", func(t *testing.T) {
-				require.NoError(t, tx.DeleteInput(outPoint))
-				txHash, err := tx.Input(outPoint)
+				require.NoError(t, tx.deleteInput(outPoint, spender))
+				txHash, err := tx.Spenders(outPoint)
 				require.NoError(t, err)
 				require.Nil(t, txHash)
 			})
@@ -475,7 +475,7 @@ func TestOutputsQuick(t *testing.T) {
 		for outPoint := range allOutputs {
 			t.Run("", func(t *testing.T) {
 				delete(allOutputs, outPoint)
-				require.NoError(t, tx.DeleteOutput(outPoint))
+				require.NoError(t, tx.deleteOutput(outPoint))
 				require.True(t, checkOutputs())
 				output, err := tx.Output(outPoint)
 				require.NoError(t, err)
@@ -485,27 +485,35 @@ func TestOutputsQuick(t *testing.T) {
 	})
 }
 
-// Removing an output from current history must preserve its script and amount for later signature
-// checks, including after reopening the database, without keeping it in the active output index.
+// Deleting a transaction preserves a competing spender's reservation and retains
+// the removed output's script and amount across restart.
 func TestKnownOutputAfterRemoval(t *testing.T) {
 	filename := path.Join(t.TempDir(), "transactions.db")
 	db, err := NewDB(filename)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	outPoint := wire.OutPoint{Hash: chainhash.Hash{1}, Index: 2}
+	input := wire.OutPoint{Hash: chainhash.Hash{1}, Index: 2}
 	output := wire.NewTxOut(1234, []byte("script"))
+	spend := wire.NewMsgTx(wire.TxVersion)
+	spend.AddTxIn(wire.NewTxIn(&input, nil, nil))
+	spend.AddTxOut(output)
+	outPoint := wire.OutPoint{Hash: spend.TxHash()}
+	replacement := spend.Copy()
+	replacement.TxOut[0].Value--
 	tx, err := db.Begin(true)
 	require.NoError(t, err)
 	defer tx.Rollback()
 	known, err := tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Nil(t, known)
+	require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0, nil))
+	require.NoError(t, tx.PutTx(replacement.TxHash(), replacement, 0, nil))
 	require.NoError(t, tx.PutOutput(outPoint, output))
 	known, err = tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Equal(t, output, known)
-	require.NoError(t, tx.DeleteOutput(outPoint))
-	require.NoError(t, tx.DeleteOutput(outPoint))
+	require.NoError(t, tx.DeleteTx(spend.TxHash()))
+	require.NoError(t, tx.DeleteTx(spend.TxHash()))
 	require.NoError(t, tx.Commit())
 	require.NoError(t, db.Close())
 	db, err = NewDB(filename)
@@ -513,6 +521,9 @@ func TestKnownOutputAfterRemoval(t *testing.T) {
 	tx, err = db.Begin(false)
 	require.NoError(t, err)
 	defer tx.Rollback()
+	spenders, err := tx.Spenders(input)
+	require.NoError(t, err)
+	require.Equal(t, []chainhash.Hash{replacement.TxHash()}, spenders)
 	known, err = tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Equal(t, output, known)

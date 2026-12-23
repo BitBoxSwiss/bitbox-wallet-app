@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
@@ -13,6 +14,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/util"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
+	btcd "github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"go.etcd.io/bbolt"
@@ -133,6 +135,9 @@ func (tx *Tx) TxInfo(txHash chainhash.Hash) (
 
 // PutTx implements transactions.DBTxInterface.
 func (tx *Tx) PutTx(txHash chainhash.Hash, msgTx *wire.MsgTx, height int, headerTimestamp *time.Time) error {
+	if err := tx.indexInputs(txHash, msgTx); err != nil {
+		return err
+	}
 	var verified *bool
 	err := tx.modifyTx(txHash[:], func(walletTx *transactions.DBTxInfo) {
 		verified = walletTx.Verified
@@ -145,25 +150,46 @@ func (tx *Tx) PutTx(txHash chainhash.Hash, msgTx *wire.MsgTx, height int, header
 	if err != nil {
 		return err
 	}
-	if verified == nil {
-		bucketUnverifiedTransactions, err := tx.tx.CreateBucketIfNotExists([]byte(bucketUnverifiedTransactionsKey))
-		if err != nil {
-			return errp.WithStack(err)
-		}
+	return tx.index(bucketUnverifiedTransactionsKey, txHash, verified == nil)
+}
 
-		return bucketUnverifiedTransactions.Put(txHash[:], nil)
+func (tx *Tx) index(name string, hash chainhash.Hash, present bool) error {
+	bucket := tx.tx.Bucket([]byte(name))
+	if !present {
+		if bucket == nil {
+			return nil
+		}
+		return bucket.Delete(hash[:])
 	}
-	return nil
+	bucket, err := tx.tx.CreateBucketIfNotExists([]byte(name))
+	if err != nil {
+		return err
+	}
+	return bucket.Put(hash[:], []byte{1})
 }
 
 // DeleteTx implements transactions.DBTxInterface.
-func (tx *Tx) DeleteTx(txHash chainhash.Hash) error {
-	bucketTransactions, err := tx.tx.CreateBucketIfNotExists([]byte(bucketTransactionsKey))
+func (tx *Tx) DeleteTx(hash chainhash.Hash) error {
+	info, err := tx.TxInfo(hash)
 	if err != nil {
-		return errp.WithStack(err)
+		return err
 	}
-	if err := bucketTransactions.Delete(txHash[:]); err != nil {
-		return errp.WithStack(err)
+	if info.Tx != nil {
+		for _, in := range info.Tx.TxIn {
+			if err := tx.deleteInput(in.PreviousOutPoint, hash); err != nil {
+				return err
+			}
+		}
+		for i := range info.Tx.TxOut {
+			if err := tx.deleteOutput(wire.OutPoint{Hash: hash, Index: uint32(i)}); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range []string{bucketUnverifiedTransactionsKey, bucketTransactionsKey} {
+		if err := tx.index(name, hash, false); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -228,37 +254,73 @@ func (tx *Tx) MarkTxVerified(txHash chainhash.Hash, headerTimestamp time.Time) e
 	})
 }
 
-// PutInput implements transactions.DBTxInterface.
-func (tx *Tx) PutInput(outPoint wire.OutPoint, txHash chainhash.Hash) error {
-	bucketInputs, err := tx.tx.CreateBucketIfNotExists([]byte(bucketInputsKey))
-	if err != nil {
-		return errp.WithStack(err)
-	}
-	return bucketInputs.Put([]byte(outPoint.String()), txHash[:])
-}
-
-// Input implements transactions.DBTxInterface.
-func (tx *Tx) Input(outPoint wire.OutPoint) (*chainhash.Hash, error) {
-	bucketInputs := tx.tx.Bucket([]byte(bucketInputsKey))
-	if bucketInputs == nil {
+// Spenders reads packed transaction IDs. A single ID is also the historical input format.
+func (tx *Tx) Spenders(outPoint wire.OutPoint) ([]chainhash.Hash, error) {
+	bucket := tx.tx.Bucket([]byte(bucketInputsKey))
+	if bucket == nil {
 		return nil, nil
 	}
-	if value := bucketInputs.Get([]byte(outPoint.String())); value != nil {
-		return chainhash.NewHash(value)
-	}
-	return nil, nil
+	data := bucket.Get([]byte(outPoint.String()))
+	return decodeSpenders(data)
 }
 
-// DeleteInput implements transactions.DBTxInterface.
-func (tx *Tx) DeleteInput(outPoint wire.OutPoint) error {
-	bucketInputs, err := tx.tx.CreateBucketIfNotExists([]byte(bucketInputsKey))
-	if err != nil {
-		return errp.WithStack(err)
+func decodeSpenders(data []byte) ([]chainhash.Hash, error) {
+	if len(data)%chainhash.HashSize != 0 {
+		return nil, errp.New("invalid spender index")
 	}
-	if err := bucketInputs.Delete([]byte(outPoint.String())); err != nil {
-		return errp.WithStack(err)
+	var result []chainhash.Hash
+	for len(data) > 0 {
+		result = append(result, chainhash.Hash(data[:chainhash.HashSize]))
+		data = data[chainhash.HashSize:]
+	}
+	return result, nil
+}
+
+func (tx *Tx) writeSpenders(op wire.OutPoint, spenders []chainhash.Hash) error {
+	b, err := tx.tx.CreateBucketIfNotExists([]byte(bucketInputsKey))
+	if err != nil {
+		return err
+	}
+	key := []byte(op.String())
+	if len(spenders) == 0 {
+		return b.Delete(key)
+	}
+	var data []byte
+	for _, hash := range spenders {
+		data = append(data, hash[:]...)
+	}
+	return b.Put(key, data)
+}
+
+// A parent can arrive after its spend. Index every input except the
+// shared null outpoint of coinbase transactions.
+func (tx *Tx) indexInputs(hash chainhash.Hash, msg *wire.MsgTx) error {
+	if btcd.IsCoinBaseTx(msg) {
+		return nil
+	}
+	for _, in := range msg.TxIn {
+		if err := tx.putInput(in.PreviousOutPoint, hash); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func (tx *Tx) putInput(op wire.OutPoint, hash chainhash.Hash) error {
+	spenders, err := tx.Spenders(op)
+	if err != nil || slices.Contains(spenders, hash) {
+		return err
+	}
+	return tx.writeSpenders(op, append(spenders, hash))
+}
+
+// deleteInput releases only the named spender's reservation.
+func (tx *Tx) deleteInput(op wire.OutPoint, hash chainhash.Hash) error {
+	spenders, err := tx.Spenders(op)
+	if err != nil {
+		return err
+	}
+	return tx.writeSpenders(op, slices.DeleteFunc(spenders, func(h chainhash.Hash) bool { return h == hash }))
 }
 
 // PutOutput implements transactions.DBTxInterface.
@@ -323,8 +385,7 @@ func (tx *Tx) Outputs() (map[wire.OutPoint]*wire.TxOut, error) {
 	return outputs, nil
 }
 
-// DeleteOutput implements transactions.DBTxInterface.
-func (tx *Tx) DeleteOutput(outPoint wire.OutPoint) error {
+func (tx *Tx) deleteOutput(outPoint wire.OutPoint) error {
 	bucketOutputs, err := tx.tx.CreateBucketIfNotExists([]byte(bucketOutputsKey))
 	if err != nil {
 		return errp.WithStack(err)

@@ -36,18 +36,18 @@ type DBTxInterface interface {
 	// Commit().
 	Rollback()
 
-	// PutTx stores a transaction and it's height (according to
+	// PutTx indexes transaction inputs and stores the reported height (according to
 	// https://github.com/kyuupichan/electrumx/blob/46f245891cb62845f9eec0f9549526a7e569eb03/docs/protocol-basics.rst#status).
 	PutTx(txHash chainhash.Hash, tx *wire.MsgTx, height int, headerTimestamp *time.Time) error
 
-	// DeleteTx deletes a transaction (nothing happens if not found).
+	// DeleteTx removes the transaction, its input reservations, active outputs and proof indexes.
 	DeleteTx(txHash chainhash.Hash) error
 
 	// AddAddressToTx adds an address associated with a transaction. Retrieve them with `TxInfo()`.
 	AddAddressToTx(chainhash.Hash, blockchain.ScriptHashHex) error
 	RemoveAddressFromTx(chainhash.Hash, blockchain.ScriptHashHex) (bool, error)
 
-	// TxInfo retrieves all data stored with for a transaction. nil is returned if not found.
+	// TxInfo returns a record with a nil Tx when the transaction is unknown.
 	TxInfo(chainhash.Hash) (*DBTxInfo, error)
 
 	// Transactions retrieves all stored transaction hashes.
@@ -59,17 +59,7 @@ type DBTxInterface interface {
 	// MarkTxVerified marks a tx as verified. Stores timestamp of the header this tx appears in.
 	MarkTxVerified(txHash chainhash.Hash, headerTimestamp time.Time) error
 
-	// PutInput stores a transaction input. It is referenced by the output it spends. The
-	// transaction hash of the transaction this input was found in is recorded. TODO: store slice of
-	// inputs along with the txhash they appear in. If there are more than one, a double spend is
-	// detected.
-	PutInput(wire.OutPoint, chainhash.Hash) error
-
-	// Input retrieves an input. `nil, nil` is returned if not found.
-	Input(wire.OutPoint) (*chainhash.Hash, error)
-
-	// DeleteInput deletes an input (nothing happens if not found).
-	DeleteInput(wire.OutPoint) error
+	Spenders(wire.OutPoint) ([]chainhash.Hash, error)
 
 	// PutOutput stores an Output.
 	PutOutput(wire.OutPoint, *wire.TxOut) error
@@ -81,9 +71,6 @@ type DBTxInterface interface {
 	// KnownOutput retrieves a wallet output, including outputs removed from the current
 	// history. Use only for signature verification, not for balances or coin selection.
 	KnownOutput(wire.OutPoint) (*wire.TxOut, error)
-
-	// DeleteOutput deletes an output (nothing happens if not found).
-	DeleteOutput(wire.OutPoint) error
 
 	// PutAddressHistory stores an address history.
 	PutAddressHistory(blockchain.ScriptHashHex, blockchain.TxHistory) error

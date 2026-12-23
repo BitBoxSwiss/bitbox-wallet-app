@@ -224,51 +224,7 @@ func (transactions *Transactions) processTxForAddress(
 	if err := dbTx.AddAddressToTx(txHash, scriptHashHex); err != nil {
 		return false, errp.WithMessage(err, "failed to add address to tx")
 	}
-	if err := transactions.processInputsAndOutputsForAddress(dbTx, scriptHashHex, txHash, tx); err != nil {
-		return false, err
-	}
 	return newlyConfirmed, nil
-}
-
-// Go through the tx and extract all inputs and outputs which touch the address.
-func (transactions *Transactions) processInputsAndOutputsForAddress(
-	dbTx DBTxInterface,
-	scriptHashHex blockchain.ScriptHashHex,
-	txHash chainhash.Hash,
-	tx *wire.MsgTx) error {
-	// Gather transaction inputs that spend outputs of the given address.
-	for _, txIn := range tx.TxIn {
-		// Since transactions can be processed in any order, and we might process the same tx
-		// multiple times for different addresses, we index all inputs, even those that didn't
-		// originate from our wallet. At this stage we don't know if it is one of our own inputs,
-		// since the output that it spends might be indexed later.
-		txInTxHash, err := dbTx.Input(txIn.PreviousOutPoint)
-		if err != nil {
-			return errp.WithMessage(err, "failed to retrieve input from previous outpoint")
-		}
-		if txInTxHash != nil && *txInTxHash != txHash {
-			transactions.log.WithFields(logrus.Fields{"txIn.PreviousOutPoint": txIn.PreviousOutPoint,
-				"txInTxHash": txInTxHash, "txHash": txHash}).
-				Warning("Double spend detected")
-		}
-		if err := dbTx.PutInput(txIn.PreviousOutPoint, txHash); err != nil {
-			return errp.WithMessage(err, "failed to store the transaction input")
-		}
-	}
-	// Gather transaction outputs that belong to us.
-	for index, txOut := range tx.TxOut {
-		// Check if output is ours.
-		if getScriptHashHex(txOut) == scriptHashHex {
-			err := dbTx.PutOutput(
-				wire.OutPoint{Hash: txHash, Index: uint32(index)},
-				txOut,
-			)
-			if err != nil {
-				return errp.WithMessage(err, "failed to store the transaction output")
-			}
-		}
-	}
-	return nil
 }
 
 func (transactions *Transactions) allInputsOurs(dbTx DBTxInterface, transaction *wire.MsgTx) (bool, error) {
@@ -331,11 +287,11 @@ func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*Spendab
 }
 
 func (transactions *Transactions) isInputSpent(dbTx DBTxInterface, outPoint wire.OutPoint) (bool, error) {
-	input, err := dbTx.Input(outPoint)
+	spenders, err := dbTx.Spenders(outPoint)
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to retrieve input for outPoint")
 	}
-	return input != nil, nil
+	return len(spenders) > 0, nil
 }
 
 // removeTxForAddress removes the address association for a transaction.
@@ -348,7 +304,7 @@ func (transactions *Transactions) removeTxForAddress(
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to retrieve tx info")
 	}
-	if txInfo == nil {
+	if txInfo.Tx == nil {
 		// Not yet indexed.
 		transactions.log.Debug("Transaction hash not listed")
 		return false, nil
@@ -359,31 +315,10 @@ func (transactions *Transactions) removeTxForAddress(
 	if err != nil {
 		return false, errp.WithMessage(err, "failed to remove address from tx")
 	}
-	if empty {
-		// Tx is not touching any of our outputs anymore. Remove.
-
-		for _, txIn := range txInfo.Tx.TxIn {
-			transactions.log.Debug("Deleting transaction iput")
-			if err := dbTx.DeleteInput(txIn.PreviousOutPoint); err != nil {
-				return false, errp.WithMessage(err, "failed to delete input")
-			}
-		}
-
-		// Remove the outputs added by this tx.
-		for index := range txInfo.Tx.TxOut {
-			if err := dbTx.DeleteOutput(wire.OutPoint{
-				Hash:  txHash,
-				Index: uint32(index),
-			}); err != nil {
-				return false, errp.WithMessage(err, "failed to delete output")
-			}
-		}
-
-		if err := dbTx.DeleteTx(txHash); err != nil {
-			return false, errp.WithMessage(err, "failed to delete tx")
-		}
+	if !empty {
+		return false, nil
 	}
-	return empty, nil
+	return true, dbTx.DeleteTx(txHash)
 }
 
 // UpdateAddressHistory should be called when initializing a wallet address, or when the history of
@@ -454,6 +389,9 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 				}
 				if output == nil {
 					newOutputs[outPoint] = struct{}{}
+				}
+				if err := dbTx.PutOutput(outPoint, txOut); err != nil {
+					return errp.WithMessage(err, "failed to store the transaction output")
 				}
 			}
 			newlyConfirmed, err := transactions.processTxForAddress(
