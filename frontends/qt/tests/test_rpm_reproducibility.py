@@ -21,7 +21,7 @@ def run_tool(*command, env):
 
 
 class RpmReproducibilityTests(unittest.TestCase):
-    # Older and newer input mtimes and local time zones must produce the same RPM, without a changelog.
+    # The release helper must produce identical RPMs without a changelog across mtimes and time zones.
     def test_rpm_timestamps(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -41,20 +41,12 @@ class RpmReproducibilityTests(unittest.TestCase):
                     for node in nodes:
                         os.utime(node, (mtime, mtime), follow_symlinks=False)
                     env = {**os.environ, "SOURCE_DATE_EPOCH": str(EPOCH), "TZ": tz}
-                    run_tool("sh", QT / "prepare-rpm.sh", stage, env=env)
+                    package = root / f"{mtime}.rpm"
+                    run_tool("sh", QT / "prepare-rpm.sh", stage, "1.2.3", package, env=env)
                     for node in nodes:
                         self.assertEqual(node.lstat().st_mtime, EPOCH)
                     self.assertEqual(outside.stat().st_mtime, 1600000000)
 
-                    package = root / f"{mtime}.rpm"
-                    run_tool(
-                        "fpm", "--after-install", QT / "resources/deb-afterinstall.sh",
-                        "-s", "dir", "-t", "rpm", "-n", "bitbox", "-v", "1.2.3", "-C", stage,
-                        "--rpm-changelog", "/dev/null",
-                        "--rpm-rpmbuild-define", "use_source_date_epoch_as_buildtime 1",
-                        "--rpm-rpmbuild-define", "clamp_mtime_to_source_date_epoch 1",
-                        "-p", package, env=env,
-                    )
                     metadata = run_tool(
                         "rpm", "-qp", "--qf",
                         "%{BUILDTIME}\n[%{FILEMTIMES} ]\n%{CHANGELOGTIME}\n%{CHANGELOGTEXT}\n",
