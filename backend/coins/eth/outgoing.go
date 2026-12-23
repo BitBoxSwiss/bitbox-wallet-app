@@ -314,6 +314,10 @@ func (sender *outgoingSender) rebroadcast(client rpcclient.Interface, log *logru
 		}
 		_, _, err := client.TransactionByHash(context.TODO(), hash)
 		if errors.Is(err, ethereum.NotFound) {
+			if err := verifySignedTransaction(record.Transaction, sender.key.chainID, sender.key.address); err != nil {
+				log.WithError(err).WithField("txHash", hash.Hex()).Error("Could not verify transaction for rebroadcast")
+				continue
+			}
 			log.WithField("txHash", hash.Hex()).Info("Rebroadcasting transaction")
 			if err := client.SendTransaction(context.TODO(), record.Transaction); err != nil {
 				log.WithError(err).WithField("txHash", hash.Hex()).Error("Could not rebroadcast transaction")
