@@ -58,10 +58,10 @@ type Interface interface {
 	// Close cleans up when finished using.
 	Close()
 
-	// SpendableOutputs returns all unspent outputs of the wallet which are eligible to be spent. Those
-	// include all unspent outputs of confirmed transactions, and unconfirmed outputs that we created
-	// ourselves.
+	// SpendableOutputs includes verified funding and eligible locally signed change.
 	SpendableOutputs() (map[wire.OutPoint]*SpendableOutput, error)
+
+	SubmitSigned(tx *wire.MsgTx, change int, owned []uint32) error
 
 	// Transactions returns an ordered list of transactions.
 	Transactions(isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error)
@@ -137,75 +137,10 @@ func (transactions *Transactions) isClosed() bool {
 	}
 }
 
-func (transactions *Transactions) allInputsOurs(dbTx DBTxInterface, transaction *wire.MsgTx) (bool, error) {
-	for _, txIn := range transaction.TxIn {
-		txOut, err := dbTx.Output(txIn.PreviousOutPoint)
-		if err != nil {
-			return false, errp.WithMessage(err, "failed to retrieve output")
-		}
-		if txOut == nil {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// SpendableOutputs returns all unspent outputs of the wallet which are eligible to be spent. Those
-// include all unspent outputs of confirmed transactions, and unconfirmed outputs that we created
-// ourselves.
+// SpendableOutputs returns eligible unspent outputs, including designated local change.
 func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*SpendableOutput, error) {
-	return DBView(transactions.db, func(dbTx DBTxInterface) (map[wire.OutPoint]*SpendableOutput, error) {
-		outputs, err := dbTx.Outputs()
-		if err != nil {
-			return nil, err
-		}
-		result := map[wire.OutPoint]*SpendableOutput{}
-		var available btcutil.Amount
-		for outPoint, txOut := range outputs {
-			spent, err := transactions.isInputSpent(dbTx, outPoint)
-			if err != nil {
-				return nil, err
-			}
-			if !spent {
-				txInfo, err := dbTx.TxInfo(outPoint.Hash)
-				if err != nil {
-					return nil, err
-				}
-				confirmation, err := txInfo.Confirmation(transactions.headers)
-				if err != nil {
-					return nil, err
-				}
-				confirmed := confirmation.Height > 0
-
-				spendable := confirmed
-				if !spendable {
-					allInputsOurs, err := transactions.allInputsOurs(dbTx, txInfo.Tx)
-					if err != nil {
-						return nil, err
-					}
-					spendable = allInputsOurs
-				}
-				if spendable {
-					if err := transactions.addAmount(&available, txOut.Value); err != nil {
-						return nil, err
-					}
-					result[outPoint] = &SpendableOutput{
-						TxOut:           txOut,
-						HeaderTimestamp: confirmation.Timestamp,
-					}
-				}
-			}
-		}
-		return result, nil
-	})
-}
-
-func (transactions *Transactions) isInputSpent(dbTx DBTxInterface, outPoint wire.OutPoint) (bool, error) {
-	spenders, err := dbTx.Spenders(outPoint)
-	if err != nil {
-		return false, errp.WithMessage(err, "failed to retrieve input for outPoint")
-	}
-	return len(spenders) > 0, nil
+	outputs, _, err := transactions.walletOutputs()
+	return outputs, err
 }
 
 // removeTxForAddress removes the address association for a transaction.
@@ -377,48 +312,8 @@ func (transactions *Transactions) getTransactionCached(
 
 // Balance computes the confirmed and unconfirmed balance of the account.
 func (transactions *Transactions) Balance() (*accounts.Balance, error) {
-	return DBView(transactions.db, func(dbTx DBTxInterface) (*accounts.Balance, error) {
-		outputs, err := dbTx.Outputs()
-		if err != nil {
-			return nil, err
-		}
-		var available, incoming btcutil.Amount
-		for outPoint, txOut := range outputs {
-			// What is spent can not be available nor incoming.
-			spent, err := transactions.isInputSpent(dbTx, outPoint)
-			if err != nil {
-				return nil, err
-			}
-			if spent {
-				continue
-			}
-			txInfo, err := dbTx.TxInfo(outPoint.Hash)
-			if err != nil {
-				return nil, err
-			}
-			confirmation, err := txInfo.Confirmation(transactions.headers)
-			if err != nil {
-				return nil, err
-			}
-			confirmed := confirmation.Height > 0
-			availableOutput := confirmed
-			if !availableOutput {
-				allInputsOurs, err := transactions.allInputsOurs(dbTx, txInfo.Tx)
-				if err != nil {
-					return nil, err
-				}
-				availableOutput = allInputsOurs
-			}
-			total := &incoming
-			if availableOutput {
-				total = &available
-			}
-			if err := transactions.addAmount(total, txOut.Value); err != nil {
-				return nil, err
-			}
-		}
-		return accounts.NewBalance(coin.NewAmountFromInt64(int64(available)), coin.NewAmountFromInt64(int64(incoming))), nil
-	})
+	_, balance, err := transactions.walletOutputs()
+	return balance, err
 }
 
 func (transactions *Transactions) outputToAddress(pkScript []byte) string {
@@ -567,6 +462,10 @@ func (transactions *Transactions) txInfo(
 func (transactions *Transactions) Transactions(
 	isChange func(blockchain.ScriptHashHex) bool) (accounts.OrderedTransactions, error) {
 	return DBView(transactions.db, func(dbTx DBTxInterface) (accounts.OrderedTransactions, error) {
+		view, err := transactions.spendView(dbTx)
+		if err != nil {
+			return nil, err
+		}
 		txs := []*accounts.TransactionData{}
 		txHashes, err := dbTx.Transactions()
 		if err != nil {
@@ -580,6 +479,11 @@ func (transactions *Transactions) Transactions(
 			txData, err := transactions.txInfo(dbTx, txInfo, isChange)
 			if err != nil {
 				return nil, err
+			}
+			if view.conflicted[txHash] {
+				txData.Status = accounts.TxStatusFailed
+				txData.Fee = nil
+				txData.FeeRatePerKb = nil
 			}
 			txs = append(txs, txData)
 		}

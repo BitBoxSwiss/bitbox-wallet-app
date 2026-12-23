@@ -240,8 +240,8 @@ func (s *transactionsSuite) TestUpdateAddressHistoryRejectsMismatchingTxHash() {
 	s.Require().ErrorContains(err, "transaction hash mismatch")
 }
 
-// TestSpendableOutputs checks the utxo set with signed wallet spends. Only confirmed outputs or
-// unconfirmed outputs from our own spends can be spent.
+// Only confirmed outputs and locally signed change are spendable. When an acknowledged
+// spend disappears from history, its original input becomes spendable again.
 func (s *transactionsSuite) TestSpendableOutputs() {
 	// Starts out empty.
 	spendableOutputs, err := s.transactions.SpendableOutputs()
@@ -297,11 +297,11 @@ func (s *transactionsSuite) TestSpendableOutputs() {
 	tx22Spend := newTx(tx22.TxHash(), 0, address2, 4000)
 	signTestInput(s.T(), tx22Spend, 0, address2, tx22)
 	s.blockchainMock.RegisterTxs(tx22Spend)
-	s.updateAddressHistory(address2, []*blockchainpkg.TxInfo{
-		{TXHash: blockchainpkg.TXHash(tx21.TxHash()), Height: 0},
-		{TXHash: blockchainpkg.TXHash(tx22.TxHash()), Height: 10},
-		{TXHash: blockchainpkg.TXHash(tx22Spend.TxHash()), Height: 0},
-	})
+	s.blockchainMock.On("TransactionBroadcast", tx22Spend).Return(nil).Once()
+	s.Require().NoError(s.transactions.SubmitSigned(tx22Spend, 0, []uint32{0}))
+	history := txHistory(tx21, tx22, tx22Spend)
+	history[1].Height = 10
+	s.updateAddressHistory(address2, history)
 	spendableOutputs, err = s.transactions.SpendableOutputs()
 	s.Require().NoError(err)
 	s.Require().Len(spendableOutputs, 1)
@@ -309,6 +309,13 @@ func (s *transactionsSuite) TestSpendableOutputs() {
 	s.Require().NotContains(spendableOutputs, wire.OutPoint{Hash: tx22.TxHash(), Index: 0})
 	// Output from the spend tx address available.
 	s.Require().Contains(spendableOutputs, wire.OutPoint{Hash: tx22Spend.TxHash(), Index: 0})
+
+	s.notifierMock.On("Delete", history[2].TXHash[:]).Return(nil).Once()
+	s.updateAddressHistory(address2, history[:2])
+	spendableOutputs, err = s.transactions.SpendableOutputs()
+	s.Require().NoError(err)
+	s.Require().Len(spendableOutputs, 1)
+	s.Require().Contains(spendableOutputs, wire.OutPoint{Hash: tx22.TxHash()})
 }
 
 // Incoming and signed outgoing transactions update confirmed and unconfirmed balances.
@@ -366,7 +373,7 @@ func (s *transactionsSuite) TestBalance() {
 	s.Require().NoError(err)
 	s.Require().Equal(newBalance(0, expectedAmount2), balance)
 	// Spend the unconfirmed incoming tx to an internal address, unconfirmed (can't confirm until
-	// the first one is). The funds are still available as we own the unconfirmed output.
+	// the first one is). A history-only spend of unverified funds stays incoming.
 	s.updateAddressHistory(address1, []*blockchainpkg.TxInfo{
 		{TXHash: blockchainpkg.TXHash(tx1.TxHash()), Height: 10},
 		{TXHash: blockchainpkg.TXHash(tx2.TxHash()), Height: 0},
@@ -375,7 +382,7 @@ func (s *transactionsSuite) TestBalance() {
 	})
 	balance, err = s.transactions.Balance()
 	s.Require().NoError(err)
-	s.Require().Equal(newBalance(expectedAmount2, 0), balance)
+	s.Require().Equal(newBalance(0, expectedAmount2), balance)
 }
 
 // An active proof keeps a spend indexed when the server omits it from every address history.

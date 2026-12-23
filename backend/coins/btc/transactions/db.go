@@ -20,6 +20,12 @@ type Inclusion struct {
 	Failed    bool            `json:"failed,omitempty"`
 }
 
+// HasProof reports a successful proof for the stored block. Confirmation
+// separately checks that the block is still on the active chain.
+func (proof *Inclusion) HasProof() bool {
+	return proof != nil && proof.BlockHash != nil && !proof.Failed
+}
+
 // DBTxInfo contains data stored for a wallet transaction.
 type DBTxInfo struct {
 	Tx               *wire.MsgTx     `json:"Tx"`
@@ -28,6 +34,7 @@ type DBTxInfo struct {
 	Verified         *bool           `json:"Verified,omitempty"`     // Historical verification result.
 	LegacyHeight     int             `json:"legacyHeight,omitempty"` // Previously verified height until a proof binds it to a block.
 	Inclusion        *Inclusion      `json:"inclusion,omitempty"`
+	LocalChange      *int            `json:"localChange,omitempty"` // Change output index from a successful local broadcast.
 	HeaderTimestamp  *time.Time      `json:"ts"`
 	CreatedTimestamp *time.Time      `json:"created"`
 
@@ -59,7 +66,8 @@ type DBTxInterface interface {
 	// https://github.com/kyuupichan/electrumx/blob/46f245891cb62845f9eec0f9549526a7e569eb03/docs/protocol-basics.rst#status).
 	PutTx(txHash chainhash.Hash, tx *wire.MsgTx, height int) error
 
-	// DeleteTx removes the transaction, its input reservations, active outputs and proof indexes.
+	// DeleteTx removes a withdrawn transaction and its indexes, retaining a
+	// local payment and its reservations while another payment spends its change.
 	DeleteTx(txHash chainhash.Hash) error
 
 	// AddAddressToTx adds an address associated with a transaction. Retrieve them with `TxInfo()`.
@@ -79,6 +87,12 @@ type DBTxInterface interface {
 	CheckedTransactions() ([]chainhash.Hash, error)
 	SetInclusion(chainhash.Hash, Inclusion) error
 
+	// PutBroadcast reserves inputs and records designated change after a successful send.
+	PutBroadcast(*wire.MsgTx, int) error
+	UnreportedBroadcasts() ([]chainhash.Hash, error)
+	DeleteIfUnreported(chainhash.Hash) error
+
+	Conflicts() ([][]chainhash.Hash, error)
 	Spenders(wire.OutPoint) ([]chainhash.Hash, error)
 
 	// PutOutput stores an Output.

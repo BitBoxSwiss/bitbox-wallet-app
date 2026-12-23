@@ -22,6 +22,8 @@ import (
 
 const (
 	bucketTransactionsKey           = "transactions"
+	bucketUnreported                = "unreportedBroadcasts"
+	bucketDroppedChange             = "droppedChange"
 	bucketUnverifiedTransactionsKey = "spvPending"
 	bucketChecked                   = "spvChecked"
 	bucketInputsKey                 = "inputs"
@@ -87,7 +89,7 @@ func migrateSPV(db *bbolt.Tx) error {
 		}
 		verified := info.LegacyHeight > 0
 		if proof := info.Inclusion; proof != nil {
-			verified = proof.BlockHash != nil && !proof.Failed
+			verified = proof.HasProof()
 		}
 		if !verified {
 			unresolved[hash] = true
@@ -132,8 +134,17 @@ func (tx *Tx) hasUnspentOutput(info *transactions.DBTxInfo) bool {
 // A history update can expose an output that was spent or unknown at upgrade.
 func (tx *Tx) checkFunding(hash chainhash.Hash) error {
 	info, err := tx.TxInfo(hash)
-	if err != nil || info.Inclusion != nil || info.Tx == nil {
+	if err != nil || info.Tx == nil {
 		return err
+	}
+	if info.Inclusion != nil {
+		// Once the last dependent spend disappears, a withdrawn send can
+		// release its inputs. A new broadcast still awaits address sync.
+		if info.LocalChange != nil && info.Height == 0 && len(info.Addresses) == 0 &&
+			info.Inclusion.BlockHash == nil && !tx.unreported(hash) {
+			return tx.deleteTx(info)
+		}
+		return nil
 	}
 	if tx.hasUnspentOutput(info) {
 		return tx.requireProof(info)
@@ -197,11 +208,7 @@ func (tx *Tx) Commit() error {
 }
 
 func newWalletTransaction() *transactions.DBTxInfo {
-	return &transactions.DBTxInfo{
-		Tx:        nil,
-		Height:    0,
-		Addresses: map[string]bool{},
-	}
+	return &transactions.DBTxInfo{Addresses: map[string]bool{}}
 }
 
 func readJSON(bucket *bbolt.Bucket, key []byte, value interface{}) (bool, error) {
@@ -264,23 +271,78 @@ func (tx *Tx) PutTx(hash chainhash.Hash, msgTx *wire.MsgTx, height int) error {
 	if err != nil {
 		return err
 	}
-	changed := info.Tx != nil && height != info.Height
+	return tx.putTx(info, msgTx, height)
+}
+
+func (tx *Tx) putTx(info *transactions.DBTxInfo, msg *wire.MsgTx, height int) error {
 	if info.Tx == nil {
-		if err := tx.indexInputs(hash, msgTx); err != nil {
+		info.Tx, info.Height = msg, height
+		var saved *transactions.DBTxInfo
+		if _, err := readJSON(tx.tx.Bucket([]byte(bucketDroppedChange)), info.TxHash[:], &saved); err != nil {
 			return err
 		}
-		now := time.Now()
-		info.CreatedTimestamp = &now
-		info.Inclusion = &transactions.Inclusion{}
+		return tx.insert(info, saved)
 	}
-	info.Tx, info.Height = msgTx, height
-	if changed && (info.Inclusion == nil || info.Inclusion.BlockHash == nil || info.Inclusion.Failed) {
-		if err := tx.checkParents(msgTx); err != nil {
+	changed := info.Height != height
+	info.Tx, info.Height = msg, height
+	if changed && !info.Inclusion.HasProof() {
+		if err := tx.checkParents(msg); err != nil {
 			return err
 		}
 		return tx.requireProof(info)
 	}
 	return tx.save(info)
+}
+
+// A payment can return in an address history or through a spend of its change.
+// Restore ownership and reservations in either case, never the old proof.
+func (tx *Tx) insert(info, saved *transactions.DBTxInfo) error {
+	if err := tx.indexInputs(info.TxHash, info.Tx); err != nil {
+		return err
+	}
+	dropped := tx.tx.Bucket([]byte(bucketDroppedChange))
+	if saved == nil {
+		now := time.Now()
+		info.CreatedTimestamp = &now
+	} else {
+		if err := dropped.Delete(info.TxHash[:]); err != nil {
+			return err
+		}
+		info.CreatedTimestamp, info.LocalChange = saved.CreatedTimestamp, saved.LocalChange
+		for i, out := range info.Tx.TxOut {
+			op := wire.OutPoint{Hash: info.TxHash, Index: uint32(i)}
+			known, err := tx.KnownOutput(op)
+			if err != nil {
+				return err
+			}
+			if known == nil {
+				continue
+			}
+			if err := tx.PutOutput(op, out); err != nil {
+				return err
+			}
+		}
+	}
+	if dropped == nil {
+		return tx.requireProof(info)
+	}
+	for _, in := range info.Tx.TxIn {
+		op := in.PreviousOutPoint
+		var parent transactions.DBTxInfo
+		found, err := readJSON(dropped, op.Hash[:], &parent)
+		if err != nil {
+			return err
+		}
+		if !found || *parent.LocalChange != int(op.Index) {
+			continue
+		}
+		payment := newWalletTransaction()
+		payment.TxHash, payment.Tx = op.Hash, parent.Tx
+		if err := tx.insert(payment, &parent); err != nil {
+			return err
+		}
+	}
+	return tx.requireProof(info)
 }
 
 // save keeps the transaction and both proof indexes in the same write transaction.
@@ -295,7 +357,7 @@ func (tx *Tx) save(info *transactions.DBTxInfo) error {
 	}
 	proof := info.Inclusion
 	checked := proof != nil && proof.BlockHash != nil
-	pending := proof != nil && info.ProofHeight() > 0 && (!checked || proof.Failed)
+	pending := proof != nil && info.ProofHeight() > 0 && !proof.HasProof()
 	if err := tx.index(bucketUnverifiedTransactionsKey, hash, pending); err != nil {
 		return err
 	}
@@ -323,6 +385,35 @@ func (tx *Tx) DeleteTx(hash chainhash.Hash) error {
 	if err != nil {
 		return err
 	}
+	return tx.deleteTx(info)
+}
+
+func (tx *Tx) deleteTx(info *transactions.DBTxInfo) error {
+	hash := info.TxHash
+	// A spend of our change depends on this payment even if the server
+	// omits it. Keep the reservation while the child's proof is pending.
+	if info.LocalChange != nil {
+		spenders, err := tx.Spenders(wire.OutPoint{Hash: hash, Index: uint32(*info.LocalChange)})
+		if err != nil {
+			return err
+		}
+		if len(spenders) > 0 {
+			if err := tx.index(bucketUnreported, hash, false); err != nil {
+				return err
+			}
+			info.Height = 0
+			return tx.requireProof(info)
+		}
+		// Release the inputs now, keeping the local origin of the change
+		// outside the active history in case a spend is discovered later.
+		dropped, err := tx.tx.CreateBucketIfNotExists([]byte(bucketDroppedChange))
+		if err != nil {
+			return err
+		}
+		if err := writeJSON(dropped, hash[:], info); err != nil {
+			return err
+		}
+	}
 	if info.Tx != nil {
 		for _, in := range info.Tx.TxIn {
 			if err := tx.deleteInput(in.PreviousOutPoint, hash); err != nil {
@@ -335,7 +426,7 @@ func (tx *Tx) DeleteTx(hash chainhash.Hash) error {
 			}
 		}
 	}
-	for _, name := range []string{bucketUnverifiedTransactionsKey, bucketChecked, bucketTransactionsKey} {
+	for _, name := range []string{bucketUnverifiedTransactionsKey, bucketChecked, bucketUnreported, bucketTransactionsKey} {
 		if err := tx.index(name, hash, false); err != nil {
 			return err
 		}
@@ -345,6 +436,9 @@ func (tx *Tx) DeleteTx(hash chainhash.Hash) error {
 
 // AddAddressToTx implements transactions.DBTxInterface.
 func (tx *Tx) AddAddressToTx(txHash chainhash.Hash, scriptHashHex blockchain.ScriptHashHex) error {
+	if err := tx.index(bucketUnreported, txHash, false); err != nil {
+		return err
+	}
 	return tx.modifyTx(txHash[:], func(walletTx *transactions.DBTxInfo) {
 		walletTx.Addresses[string(scriptHashHex)] = true
 	})
@@ -404,7 +498,7 @@ func (tx *Tx) SetInclusion(hash chainhash.Hash, result transactions.Inclusion) e
 			return nil
 		}
 	}
-	if result.BlockHash == nil || result.Failed {
+	if !result.HasProof() {
 		if err := tx.checkParents(info.Tx); err != nil {
 			return err
 		}
@@ -415,6 +509,47 @@ func (tx *Tx) SetInclusion(hash chainhash.Hash, result transactions.Inclusion) e
 	return tx.save(info)
 }
 
+// PutBroadcast preserves any history and proof that arrived during the broadcast.
+func (tx *Tx) PutBroadcast(msg *wire.MsgTx, change int) error {
+	hash := msg.TxHash()
+	info, err := tx.TxInfo(hash)
+	if err != nil {
+		return err
+	}
+	if change >= 0 {
+		info.LocalChange = &change
+	}
+	if info.Tx != nil {
+		if change < 0 {
+			return nil
+		}
+		return tx.save(info)
+	}
+	if err := tx.putTx(info, msg, 0); err != nil {
+		return err
+	}
+	return tx.index(bucketUnreported, hash, true)
+}
+
+// UnreportedBroadcasts lists cached sends absent from every address history so far.
+func (tx *Tx) UnreportedBroadcasts() ([]chainhash.Hash, error) {
+	return getTransactions(tx.tx.Bucket([]byte(bucketUnreported)))
+}
+
+func (tx *Tx) unreported(hash chainhash.Hash) bool {
+	bucket := tx.tx.Bucket([]byte(bucketUnreported))
+	return bucket != nil && bucket.Get(hash[:]) != nil
+}
+
+// DeleteIfUnreported releases a cached payment only if no address has reported
+// it since startup. Once reported, normal history and proof rules take over.
+func (tx *Tx) DeleteIfUnreported(hash chainhash.Hash) error {
+	if !tx.unreported(hash) {
+		return nil
+	}
+	return tx.DeleteTx(hash)
+}
+
 // Spenders reads packed transaction IDs. A single ID is also the historical input format.
 func (tx *Tx) Spenders(outPoint wire.OutPoint) ([]chainhash.Hash, error) {
 	bucket := tx.tx.Bucket([]byte(bucketInputsKey))
@@ -423,6 +558,28 @@ func (tx *Tx) Spenders(outPoint wire.OutPoint) ([]chainhash.Hash, error) {
 	}
 	data := bucket.Get([]byte(outPoint.String()))
 	return decodeSpenders(data)
+}
+
+// Conflicts returns only outpoints with competing spends. The input index stores
+// the transaction IDs contiguously, so single spenders need no decoding.
+func (tx *Tx) Conflicts() ([][]chainhash.Hash, error) {
+	inputs := tx.tx.Bucket([]byte(bucketInputsKey))
+	if inputs == nil {
+		return nil, nil
+	}
+	var conflicts [][]chainhash.Hash
+	err := inputs.ForEach(func(_, data []byte) error {
+		if len(data) <= chainhash.HashSize {
+			return nil
+		}
+		spenders, err := decodeSpenders(data)
+		if err != nil {
+			return err
+		}
+		conflicts = append(conflicts, spenders)
+		return nil
+	})
+	return conflicts, err
 }
 
 func decodeSpenders(data []byte) ([]chainhash.Hash, error) {

@@ -21,7 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Compare the possible orderings of a withdrawal and loss of its active block on reorg.
+// A verified local spend releases its input only after both history removal and
+// loss of its active block on reorg, in either order.
 func TestReorgAndHistoryRemoval(t *testing.T) {
 	for _, removeFirst := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
@@ -56,6 +57,12 @@ func TestReorgAndHistoryRemoval(t *testing.T) {
 			t.Cleanup(closeWallet)
 			h := txHistory(parent, child)
 			h[0].Height, h[1].Height = 9, 10
+			require.NoError(t, w.UpdateAddressHistory(a.PubkeyScriptHashHex(), h[:1]))
+			synctest.Wait()
+			outs, err := w.SpendableOutputs()
+			require.NoError(t, err)
+			require.Len(t, outs, 1)
+			require.NoError(t, w.SubmitSigned(child, -1, nil))
 			require.NoError(t, w.UpdateAddressHistory(a.PubkeyScriptHashHex(), h))
 			synctest.Wait()
 			list := walletHistory(t, w)
@@ -71,6 +78,9 @@ func TestReorgAndHistoryRemoval(t *testing.T) {
 			}
 			if removeFirst {
 				remove()
+				outs, err := w.SpendableOutputs()
+				require.NoError(t, err)
+				require.Empty(t, outs)
 				reorg()
 			} else {
 				reorg()

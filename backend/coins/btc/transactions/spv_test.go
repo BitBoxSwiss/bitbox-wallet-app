@@ -76,11 +76,15 @@ func openSPVWallet(t *testing.T, path string, c headers.Interface, b *bm.Blockch
 	t.Helper()
 	db, err := transactionsdb.NewDB(path)
 	require.NoError(t, err)
+	wallet := newSPVWallet(db, c, b)
+	return wallet, func() { wallet.Close(); require.NoError(t, db.Close()) }
+}
+
+func newSPVWallet(db transactions.DBInterface, c headers.Interface, b *bm.BlockchainMock) *transactions.Transactions {
 	n := &accountsMock.Notifier{}
 	n.On("Put", mock.Anything).Return(nil)
 	n.On("Delete", mock.Anything).Return(nil)
-	wallet := transactions.NewTransactions(&chaincfg.TestNet3Params, db, c, func() {}, b, n, logging.Get().WithGroup("test"))
-	return wallet, func() { wallet.Close(); require.NoError(t, db.Close()) }
+	return transactions.NewTransactions(&chaincfg.TestNet3Params, db, c, func() {}, b, n, logging.Get().WithGroup("test"))
 }
 
 func walletHistory(t *testing.T, wallet *transactions.Transactions) accounts.OrderedTransactions {

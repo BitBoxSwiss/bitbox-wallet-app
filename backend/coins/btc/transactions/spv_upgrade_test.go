@@ -77,8 +77,8 @@ func seedLegacySpend(t *testing.T, path string) (blockchain.ScriptHashHex, block
 	return address, history
 }
 
-// An unspent legacy payment needs a proof. A new claim stays incoming during a timeout,
-// resumes on restart, and uses only the validated tip after an invalid proof is corrected.
+// An unspent legacy payment needs a proof. Its locally signed change survives restart
+// while a separate incoming payment recovers from a timeout and an invalid proof.
 func TestSPVUpgradeAndRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "wallet.db")
@@ -143,6 +143,16 @@ func TestSPVUpgradeAndRecovery(t *testing.T) {
 		balance, err = wallet.Balance()
 		require.NoError(t, err)
 		require.Equal(t, newBalance(1000, 500), balance)
+		// Proven funding qualifies for immediate locally signed change, including after restart.
+		unverifiedSpend := newTx(hash, 0, address, 300)
+		signTestInput(t, unverifiedSpend, 0, address, payment)
+		require.ErrorContains(t, wallet.SubmitSigned(unverifiedSpend, 0, []uint32{0}), "no longer spendable")
+		signed := newTx(old.TxHash(), 0, address, 900)
+		signTestInput(t, signed, 0, address, old)
+		require.NoError(t, wallet.SubmitSigned(signed, 0, []uint32{0}))
+		balance, err = wallet.Balance()
+		require.NoError(t, err)
+		require.Equal(t, newBalance(900, 500), balance)
 		closeFirst()
 		proof = &blockchain.GetMerkleResult{Pos: 1, Merkle: []blockchain.TXHash{{}}}
 		proofErr = nil
@@ -150,8 +160,12 @@ func TestSPVUpgradeAndRecovery(t *testing.T) {
 		defer closeSecond()
 		synctest.Wait()
 		assertStatus(accounts.SPVFailed, 0)
+		balance, err = wallet.Balance()
+		require.NoError(t, err)
+		require.Equal(t, newBalance(900, 0), balance)
 		outputs, err = wallet.SpendableOutputs()
 		require.NoError(t, err)
+		require.Contains(t, outputs, wire.OutPoint{Hash: signed.TxHash()})
 		require.NotContains(t, outputs, wire.OutPoint{Hash: hash})
 		proof = paymentProof
 		c.onEvent(headers.EventSynced)

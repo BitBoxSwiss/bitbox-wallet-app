@@ -99,6 +99,7 @@ type Account struct {
 	syncedAddressesCount uint32
 
 	transactions transactions.Interface
+	broadcasts   *transactions.BroadcastsAtStartup
 
 	// if not nil, SendTx() will sign and send this transaction. Set by TxProposal().
 	activeTxProposal     *maketx.TxProposal
@@ -317,6 +318,10 @@ func (account *Account) Initialize() error {
 		return err
 	}
 	account.db = db
+	account.broadcasts, err = transactions.LoadBroadcasts(db)
+	if err != nil {
+		return err
+	}
 	account.log.Debugf("Opened the database '%s' to persist the transactions.", dbName)
 
 	onConnectionStatusChanged := func(err error) {
@@ -616,7 +621,11 @@ func (account *Account) Balance() (*accounts.Balance, error) {
 	return balance, nil
 }
 
-func (account *Account) incAndEmitSyncCounter() {
+func (account *Account) addressSynced(address *addresses.AccountAddress) {
+	if err := account.broadcasts.AddressSynced(account.db, address.PubkeyScriptHashHex()); err != nil {
+		account.reportFatalSyncError(err, "reconciling broadcast transactions")
+		return
+	}
 	if !account.Synced() {
 		synced := atomic.AddUint32(&account.syncedAddressesCount, 1)
 		account.Notify(observable.Event{
@@ -672,7 +681,7 @@ func (account *Account) onAddressStatus(address *addresses.AccountAddress, statu
 		return
 	}
 	if status == addressHistory.Status() {
-		account.incAndEmitSyncCounter()
+		account.addressSynced(address)
 		// Address didn't change.  Note: there is a potential race condition where to concurrent
 		// onAddressStatus calls with the same `status` can pass this check and continue below, but
 		// that only leads to too much work (downloading the history again), not an invalid state.
@@ -699,7 +708,7 @@ func (account *Account) onAddressStatus(address *addresses.AccountAddress, statu
 		account.reportFatalSyncError(err, "UpdateAddressHistory failed")
 		return
 	}
-	account.incAndEmitSyncCounter()
+	account.addressSynced(address)
 	account.ensureAddresses()
 }
 
