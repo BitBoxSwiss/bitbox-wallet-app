@@ -8,12 +8,17 @@ import (
 	"math/big"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
+	accountsMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/mocks"
+	accountsTypes "github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/addresses"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	blockchainMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain/mocks"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/headers"
+	headersMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/headers/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/config"
@@ -21,11 +26,14 @@ import (
 	keystoremock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/keystore/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/socksproxy"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
 	"github.com/btcsuite/btcd/btcutil/v2/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -334,6 +342,7 @@ func mockUnifiedAccount(t *testing.T) *Account {
 	require.NoError(t, account.Initialize())
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
 	account.ensureAddresses()
+	account.coin.headers = &headersMock.Interface{}
 	return account
 }
 
@@ -360,7 +369,7 @@ func putWalletTransaction(
 	t.Helper()
 	err := transactions.DBUpdate(account.db, func(dbTx transactions.DBTxInterface) error {
 		txHash := tx.TxHash()
-		if err := dbTx.PutTx(txHash, tx, height, nil); err != nil {
+		if err := dbTx.PutTx(txHash, tx, height); err != nil {
 			return err
 		}
 		for _, scriptHash := range scriptHashes {
@@ -368,14 +377,156 @@ func putWalletTransaction(
 				return err
 			}
 		}
-		if timestamp != nil {
-			return dbTx.MarkTxVerified(txHash, *timestamp)
+		if height > 0 {
+			header := &wire.BlockHeader{MerkleRoot: txHash}
+			if timestamp != nil {
+				header.Timestamp = *timestamp
+			}
+			block := header.BlockHash()
+			account.coin.headers.(*headersMock.Interface).On("VerifiedHeaderByHeight", height).Return(header, 120, nil)
+			return dbTx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block})
 		}
 		return nil
 	})
 	require.NoError(t, err)
 }
 
+// A rejected proof warns immediately, even at one confirmation. The warning
+// survives correction of one rejected proof while another rejection is active.
+// Withdrawing the remaining claim removes the last failure.
+func TestHasSPVFailures(t *testing.T) {
+	account := mockUnifiedAccount(t)
+	a := txWithOutputs(wire.NewTxOut(1, []byte{1}))
+	b := txWithOutputs(wire.NewTxOut(2, []byte{2}))
+	putWalletTransaction(t, account, a, 120, nil)
+	putWalletTransaction(t, account, b, 99, nil)
+	assertWarning := func(want bool) {
+		t.Helper()
+		got, err := account.HasSPVFailures()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	setFailed := func(tx *wire.MsgTx, failed bool) {
+		t.Helper()
+		require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+			info, err := db.TxInfo(tx.TxHash())
+			if err != nil {
+				return err
+			}
+			return db.SetInclusion(tx.TxHash(), transactions.Inclusion{BlockHash: info.Inclusion.BlockHash, Failed: failed})
+		}))
+	}
+	assertWarning(false)
+	setFailed(a, true)
+	assertWarning(true)
+	setFailed(b, true)
+	assertWarning(true)
+	setFailed(a, false)
+	assertWarning(true)
+	require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+		return db.PutTx(b.TxHash(), b, 0)
+	}))
+	assertWarning(false)
+}
+
+// A payment omitted from every history warns at six local confirmations.
+// A restored report or a reorg clears it, and resync must not flash a stale warning.
+func TestWithdrawnTransactionWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := mockAccount(t, nil)
+		notifier := &accountsMock.Notifier{}
+		notifier.On("Put", mock.Anything).Return(nil)
+		notifier.On("Delete", mock.Anything).Return(nil)
+		account.Config().GetNotifier = func(signing.Configurations) accounts.Notifier { return notifier }
+		chain := &headersMock.Interface{}
+		var onHeader func(headers.Event)
+		chain.On("SubscribeEvent", mock.Anything).Return(func(f func(headers.Event)) func() {
+			onHeader = f
+			return func() {}
+		})
+		peer := &blockchainMock.BlockchainMock{}
+		account.coin.initialized = true
+		account.coin.headers = chain
+		account.coin.blockchain = peer
+		require.NoError(t, account.Initialize())
+		defer account.Close()
+		synctest.Wait()
+		unused, err := account.subaccounts[0].receiveAddresses.GetUnused()
+		require.NoError(t, err)
+		a, b := unused[0], unused[1]
+		tx := txWithOutputs(wire.NewTxOut(100, a.PubkeyScript()), wire.NewTxOut(200, b.PubkeyScript()))
+		hash := tx.TxHash()
+		sibling := chainhash.HashH([]byte("coinbase"))
+		header := &wire.BlockHeader{MerkleRoot: chainhash.DoubleHashH(append(sibling[:], hash[:]...))}
+		tip := 104
+		chain.On("VerifiedHeaderByHeight", 100).Return(func(int) (*wire.BlockHeader, int, error) {
+			return header, tip, nil
+		})
+		peer.MockTransactionGet = func(chainhash.Hash) (*wire.MsgTx, error) { return tx, nil }
+		peer.MockGetMerkle = func(chainhash.Hash, int) (*blockchain.GetMerkleResult, error) {
+			return &blockchain.GetMerkleResult{Pos: 1, Merkle: []blockchain.TXHash{blockchain.TXHash(sibling)}}, nil
+		}
+		report := blockchain.TxHistory{{TXHash: blockchain.TXHash(hash), Height: 100}}
+		update := func(addr *addresses.AccountAddress, history blockchain.TxHistory) {
+			t.Helper()
+			require.NoError(t, account.transactions.UpdateAddressHistory(addr.PubkeyScriptHashHex(), history))
+			synctest.Wait()
+		}
+		assertWarning := func(want bool) {
+			t.Helper()
+			got, err := account.HasSPVFailures()
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
+		update(a, report)
+		update(b, report)
+		update(a, nil)
+		update(b, nil)
+		assertWarning(false)
+		tip++
+		onHeader(headers.EventSynced)
+		synctest.Wait()
+		assertWarning(true)
+		update(a, blockchain.TxHistory{{TXHash: blockchain.TXHash(hash), Height: 0}})
+		assertWarning(false)
+		update(a, nil)
+		assertWarning(true)
+
+		// During reconnect the subscription can finish before the history request.
+		account.ResetSynced()
+		resume := make(chan struct{})
+		peer.MockScriptHashSubscribe = func(start func() func(), id blockchain.ScriptHashHex, notify func(string)) {
+			defer start()()
+			if id == a.PubkeyScriptHashHex() {
+				notify(report.Status())
+			}
+		}
+		peer.MockScriptHashGetHistory = func(blockchain.ScriptHashHex) (blockchain.TxHistory, error) {
+			<-resume
+			return report, nil
+		}
+		account.subscribeAddress(a)
+		synctest.Wait()
+		require.False(t, account.Synced())
+		assertWarning(false)
+		close(resume)
+		synctest.Wait()
+		require.True(t, account.Synced())
+		assertWarning(false)
+		update(b, report)
+		update(a, nil)
+		assertWarning(false)
+		update(b, nil)
+		assertWarning(true)
+		header = &wire.BlockHeader{Nonce: 1}
+		onHeader(headers.EventReorg)
+		synctest.Wait()
+		assertWarning(false)
+	})
+}
+
+// A confirmed transaction only attributes use to scripts it actually touches. Pending
+// payments and an unrelated address listed by the server do not become used addresses.
 func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
 	account := mockUnifiedAccount(t)
 
@@ -398,6 +549,7 @@ func TestGetUsedAddressesIgnoresUnconfirmedTransactions(t *testing.T) {
 		100,
 		&confirmedAt,
 		firstScriptAddress.PubkeyScriptHashHex(),
+		secondScriptAddress.PubkeyScriptHashHex(),
 	)
 
 	putWalletTransaction(
@@ -487,7 +639,7 @@ func TestGetUsedAddressesMixedScriptTypes(t *testing.T) {
 	require.Equal(t, secondTimestamp, *secondResult.LastUsed)
 }
 
-func TestGetUsedAddressesSortsByHeightWhenTimestampMissing(t *testing.T) {
+func TestGetUsedAddressesSortsByHeightWhenTimestampsMatch(t *testing.T) {
 	account := mockUnifiedAccount(t)
 
 	firstUnusedReceive, err := account.subaccounts[0].receiveAddresses.GetUnused()
@@ -526,8 +678,7 @@ func TestGetUsedAddressesSortsByHeightWhenTimestampMissing(t *testing.T) {
 	require.Len(t, usedAddresses, 2)
 	require.Equal(t, secondAddress.ID(), usedAddresses[0].AddressID)
 	require.Equal(t, firstAddress.ID(), usedAddresses[1].AddressID)
-	require.Nil(t, usedAddresses[0].LastUsed)
-	require.Nil(t, usedAddresses[1].LastUsed)
+	require.Equal(t, usedAddresses[0].LastUsed, usedAddresses[1].LastUsed)
 }
 
 func TestGetUsedAddressesFatalError(t *testing.T) {
@@ -589,4 +740,96 @@ func TestSignBTCMessageForAddressEdgeCases(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "not found")
 	})
+}
+
+// A rejected proof must refresh the banner before an unrelated subscription
+// finishes, without announcing that the whole account is synced.
+func TestRejectedProofDuringSync(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := mockAccount(t, nil)
+		notifier := &accountsMock.Notifier{}
+		notifier.On("Put", mock.Anything).Return(nil)
+		account.Config().GetNotifier = func(signing.Configurations) accounts.Notifier { return notifier }
+		chain := &headersMock.Interface{}
+		chain.On("SubscribeEvent", mock.Anything).Return(func() {})
+		chain.On("VerifiedHeaderByHeight", 10).Return(&wire.BlockHeader{}, 20, nil)
+		peer := &blockchainMock.BlockchainMock{}
+		account.coin.initialized = true
+		account.coin.headers = chain
+		account.coin.blockchain = peer
+		var finish func()
+		peer.MockScriptHashSubscribe = func(begin func() func(), _ blockchain.ScriptHashHex, _ func(string)) {
+			if finish == nil {
+				finish = begin()
+			}
+		}
+		require.NoError(t, account.Initialize())
+		defer account.Close()
+		synctest.Wait()
+		var refresh, synced bool
+		account.Observe(func(event observable.Event) {
+			switch accountsTypes.Event(event.Subject) {
+			case accountsTypes.EventSPVStatusChanged:
+				refresh = true
+			case accountsTypes.EventSyncDone:
+				synced = true
+			}
+		})
+		unused, err := account.subaccounts[0].receiveAddresses.GetUnused()
+		require.NoError(t, err)
+		tx := txWithOutputs(wire.NewTxOut(100, unused[0].PubkeyScript()))
+		peer.MockTransactionGet = func(chainhash.Hash) (*wire.MsgTx, error) { return tx, nil }
+		peer.MockGetMerkle = func(chainhash.Hash, int) (*blockchain.GetMerkleResult, error) {
+			return nil, blockchain.ErrInvalidMerkleProof
+		}
+		history := blockchain.TxHistory{{TXHash: blockchain.TXHash(tx.TxHash()), Height: 10}}
+		require.NoError(t, account.transactions.UpdateAddressHistory(unused[0].PubkeyScriptHashHex(), history))
+		synctest.Wait()
+		failed, err := account.HasSPVFailures()
+		require.NoError(t, err)
+		require.True(t, failed)
+		require.True(t, refresh)
+		require.False(t, synced)
+		finish()
+		synctest.Wait()
+		require.True(t, synced)
+	})
+}
+
+// A missing local payment has at least as many confirmations as a verified
+// spend of its change. Restoring its history or losing the proof clears the warning.
+func TestMissingChangeParentWarning(t *testing.T) {
+	account := mockUnifiedAccount(t)
+	defer account.Close()
+	parent := txWithOutputs(wire.NewTxOut(100, []byte{1}))
+	child := txWithOutputs(wire.NewTxOut(90, []byte{2}))
+	child.TxIn[0].PreviousOutPoint.Hash = parent.TxHash()
+	require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+		if err := db.PutBroadcast(parent, 0); err != nil {
+			return err
+		}
+		if err := db.PutTx(child.TxHash(), child, 116); err != nil {
+			return err
+		}
+		return db.DeleteIfUnreported(parent.TxHash())
+	}))
+	check := func(want bool) {
+		t.Helper()
+		warning, err := account.HasSPVFailures()
+		require.NoError(t, err)
+		require.Equal(t, want, warning)
+	}
+	check(false)
+	putWalletTransaction(t, account, child, 116, nil, "change")
+	check(false)
+	putWalletTransaction(t, account, child, 115, nil, "change")
+	check(true)
+	require.NoError(t, transactions.DBUpdate(account.db, func(db transactions.DBTxInterface) error {
+		return db.SetInclusion(child.TxHash(), transactions.Inclusion{})
+	}))
+	check(false)
+	putWalletTransaction(t, account, child, 115, nil, "change")
+	check(true)
+	putWalletTransaction(t, account, parent, 0, nil, "change")
+	check(false)
 }

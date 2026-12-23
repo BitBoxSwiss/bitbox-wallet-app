@@ -5,6 +5,7 @@ import type { TAmountWithConversions, TTransactionStatus, TTransactionType, TTra
 import { useMediaQuery } from '@/hooks/mediaquery';
 import { Loupe } from '@/components/icon/icon';
 import { parseTimeLong, parseTimeShort } from '@/utils/date';
+import { Badge } from '@/components/badge/badge';
 import { ProgressRing } from '@/components/progressRing/progressRing';
 import { AmountWithUnit } from '../amount/amount-with-unit';
 import { ConversionAmount } from '@/components/amount/conversion-amount';
@@ -29,6 +30,7 @@ export const Transaction = ({
   numConfirmations,
   numConfirmationsComplete,
   status,
+  verificationFailed,
   statusProgress,
   statusText,
   statusTextShort,
@@ -56,6 +58,7 @@ export const Transaction = ({
           numConfirmations={numConfirmations}
           numConfirmationsComplete={numConfirmationsComplete}
           status={status}
+          verificationFailed={verificationFailed}
           statusProgress={statusProgress}
           statusText={statusText}
           statusTextShort={statusTextShort}
@@ -80,6 +83,7 @@ export const Transaction = ({
 };
 
 type TStatus = {
+  verificationFailed?: boolean;
   addresses: string[];
   amount: TAmountWithConversions;
   note?: TTransaction['note'];
@@ -100,6 +104,7 @@ const Status = ({
   numConfirmations,
   numConfirmationsComplete,
   status,
+  verificationFailed,
   statusProgress,
   statusText,
   statusTextShort,
@@ -140,7 +145,8 @@ const Status = ({
           />
         )}
       </span>
-      {showStatus && (
+      {verificationFailed && <span><Badge type="warning">{t('transaction.notVerified')}</Badge></span>}
+      {!verificationFailed && showStatus && (
         <span className={styles.txProgress}>
           <span className={styles.txProgressTextLong}>
             {statusText ?? t(`transaction.status.${status}`, {
@@ -163,7 +169,7 @@ const Status = ({
         </span>
       )}
       {' '}
-      {isComplete && !showStatus && time && (
+      {!verificationFailed && isComplete && !showStatus && time && (
         <Date time={time} />
       )}
     </span>

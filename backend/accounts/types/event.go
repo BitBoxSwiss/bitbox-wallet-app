@@ -13,6 +13,9 @@ const (
 	// transactions, confirmations, etc.).
 	EventSyncDone Event = "sync-done"
 
+	// EventSPVStatusChanged refreshes proof warnings while account sync is still in progress.
+	EventSPVStatusChanged Event = "spv-status"
+
 	// EventTransactionsChanged is fired when the transaction list should be reloaded.
 	EventTransactionsChanged Event = "transactions"
 

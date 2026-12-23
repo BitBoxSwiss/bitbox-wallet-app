@@ -505,7 +505,11 @@ func (backend *Backend) handleAccountRegistryEvent(event observable.Event) {
 		Action:  event.Action,
 		Object:  registryEvent.object,
 	})
-	if event.Subject == string(accountsTypes.EventSyncDone) {
+	syncDone := event.Subject == string(accountsTypes.EventSyncDone)
+	if _, ok := registryEvent.account.(*btc.Account); ok && (syncDone || event.Subject == string(accountsTypes.EventSPVStatusChanged)) {
+		backend.Notify(observable.Event{Subject: "spv/status", Action: action.Reload})
+	}
+	if syncDone {
 		backend.notifyNewTxs(registryEvent.account)
 		go backend.checkAccountUsed(registryEvent.account)
 	}

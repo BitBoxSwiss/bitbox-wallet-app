@@ -366,6 +366,27 @@ type AccountsBalanceSummary struct {
 	CoinsTotalBalance []coinFormattedAmount      `json:"coinsTotalBalance"`
 }
 
+// HasSPVFailures aggregates transaction proof failures and omissions across loaded accounts.
+func (backend *Backend) HasSPVFailures() (bool, error) {
+	unlock := backend.accountsAndKeystoreLock.RLock()
+	loaded := backend.accounts.all()
+	unlock()
+
+	var readErr error
+	for _, loadedAccount := range loaded {
+		if account, ok := loadedAccount.(*btc.Account); ok {
+			failed, err := account.HasSPVFailures()
+			if failed {
+				return true, nil
+			}
+			if err != nil {
+				readErr = err
+			}
+		}
+	}
+	return false, readErr
+}
+
 // AccountsBalanceSummary returns the total balance for each coin and of each keystore.
 func (backend *Backend) AccountsBalanceSummary() (*AccountsBalanceSummary, error) {
 	accountViews := backend.Accounts()
@@ -1264,6 +1285,7 @@ func (backend *Backend) applyAccountReconcileEffectsLocked(
 }
 
 func (backend *Backend) emitAccountsStatusChanged() {
+	backend.Notify(observable.Event{Subject: "spv/status", Action: action.Reload})
 	backend.Notify(observable.Event{
 		Subject: "accounts",
 		Action:  action.Reload,

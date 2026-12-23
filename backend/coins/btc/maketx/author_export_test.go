@@ -7,6 +7,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-func TstFeeForSerializeSize(relayFeePerKb btcutil.Amount, txSerializeSize int, log *logrus.Entry) btcutil.Amount {
+func TstFeeForSerializeSize(relayFeePerKb btcutil.Amount, txSerializeSize int, log *logrus.Entry) (btcutil.Amount, error) {
 	return feeForSerializeSize(relayFeePerKb, txSerializeSize, log)
 }

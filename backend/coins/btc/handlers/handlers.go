@@ -5,11 +5,8 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math/big"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,7 +22,6 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/paymentrequest"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	backendutil "github.com/BitBoxSwiss/bitbox-wallet-app/backend/util"
-	"github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
@@ -118,10 +114,11 @@ type Transaction struct {
 	Note                     string                              `json:"note"`
 
 	// BTC specific fields.
-	VSize       int64  `json:"vsize"`
-	Size        int64  `json:"size"`
-	Weight      int64  `json:"weight"`
-	FeeRateInfo string `json:"feeRateInfo"`
+	VerificationFailed bool   `json:"verificationFailed,omitempty"`
+	VSize              int64  `json:"vsize"`
+	Size               int64  `json:"size"`
+	Weight             int64  `json:"weight"`
+	FeeRateInfo        string `json:"feeRateInfo"`
 
 	// ETH specific fields
 	Gas   uint64  `json:"gas"`
@@ -172,6 +169,7 @@ func (handlers *Handlers) getTxInfoJSON(txInfo *accounts.TransactionData, detail
 			accounts.TxTypeSendSelf: "send_to_self",
 		}[txInfo.Type],
 		Status:               txInfo.Status,
+		VerificationFailed:   txInfo.SPVStatus == accounts.SPVFailed,
 		Amount:               amount,
 		AmountAtTime:         amountAtTime,
 		DeductedAmountAtTime: deductedAmountAtTime,
@@ -241,66 +239,21 @@ func (handlers *Handlers) getAccountTransaction(r *http.Request) interface{} {
 
 func (handlers *Handlers) postExportTransactions(*http.Request) (interface{}, error) {
 	type result struct {
-		Success      bool   `json:"success"`
-		ErrorMessage string `json:"errorMessage"`
+		Success      bool           `json:"success"`
+		ErrorMessage string         `json:"errorMessage"`
+		ErrorCode    errp.ErrorCode `json:"errorCode,omitempty"`
 	}
-	name := fmt.Sprintf(
-		"%s-%s-export.csv",
-		time.Now().Format("2006-01-02-at-15-04-05"),
-		handlers.account.Config().Code,
-	)
-	exportsDir, err := config.ExportsDir()
-	if err != nil {
-		handlers.log.WithError(err).Error("error exporting account")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	suggestedPath := filepath.Join(exportsDir, name)
-	path := handlers.account.Config().GetSaveFilename(suggestedPath)
-	if path == "" {
-		return nil, nil
-	}
-	handlers.log.Infof("Export transactions to %s.", path)
-
 	transactions, err := handlers.account.Transactions()
+	if err == nil {
+		err = handlers.account.ExportCSV(transactions)
+	}
 	if err != nil {
-		handlers.log.WithError(err).Error("error getting the transactions")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-
-	file, err := os.OpenFile(
-		path,
-		os.O_WRONLY|os.O_CREATE,
-		config.PrivateFileMode,
-	)
-	if err != nil {
-		handlers.log.WithError(err).Error("error creating file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := config.EnsurePrivateFile(path); err != nil {
-		_ = file.Close()
-		handlers.log.WithError(err).Error("error restricting file permissions")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := file.Truncate(0); err != nil {
-		_ = file.Close()
-		handlers.log.WithError(err).Error("error truncating file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := handlers.account.ExportCSV(file, transactions); err != nil {
-		_ = file.Close()
-		handlers.log.WithError(err).Error("error writing file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := file.Close(); err != nil {
-		handlers.log.WithError(err).Error("error closing file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := handlers.account.Config().UnsafeSystemOpen(path); err != nil {
-		if errp.Cause(err) == errp.ErrUserAbort {
+		code, _ := errp.Cause(err).(errp.ErrorCode)
+		if code == errp.ErrUserAbort {
 			return nil, nil
 		}
-		handlers.log.WithError(err).Error("error opening file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
+		handlers.log.WithError(err).Error("error exporting transactions")
+		return result{ErrorMessage: err.Error(), ErrorCode: code}, nil
 	}
 	return result{Success: true}, nil
 }

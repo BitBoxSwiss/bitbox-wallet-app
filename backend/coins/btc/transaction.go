@@ -3,6 +3,7 @@
 package btc
 
 import (
+	"bytes"
 	"math/big"
 	"strconv"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -162,10 +164,13 @@ func (account *Account) newTx(args *accounts.TxProposalArgs) (
 				continue
 			}
 		}
-		addressID := addresses.NewAddressID(txOut.TxOut.PkScript)
+		address, err := account.spendableOutputAddress(txOut)
+		if err != nil {
+			return nil, nil, err
+		}
 		wireUTXO[outPoint] = maketx.UTXO{
 			TxOut:   txOut.TxOut,
-			Address: account.AddressByID(addressID),
+			Address: address,
 		}
 	}
 	feeRatePerKb, err := account.getFeePerKb(args)
@@ -240,23 +245,52 @@ func (account *Account) AddressByID(addressID addresses.AddressID) *addresses.Ac
 
 // SendTx implements accounts.Interface.
 func (account *Account) SendTx(txNote string) (string, error) {
-	unlock := account.activeTxProposalLock.RLock()
+	defer account.activeTxProposalLock.Lock()()
 	txProposal := account.activeTxProposal
-	unlock()
 	if txProposal == nil {
 		return "", errp.New("No active tx proposal")
 	}
 
+	eligible, err := account.transactions.SpendableOutputs()
+	if err != nil {
+		return "", err
+	}
+	for _, in := range txProposal.Psbt.UnsignedTx.TxIn {
+		if _, ok := eligible[in.PreviousOutPoint]; !ok {
+			return "", errp.Newf("input %s is no longer spendable", in.PreviousOutPoint)
+		}
+	}
 	account.log.Info("Signing and sending transaction")
-	signedTx, err := account.signTransaction(txProposal, account.coin.Blockchain().TransactionGet)
+	signedTx, err := account.signTransaction(txProposal, func(hash chainhash.Hash) (*wire.MsgTx, error) {
+		return transactions.DBView(account.db, func(db transactions.DBTxInterface) (*wire.MsgTx, error) {
+			parent, err := db.TxInfo(hash)
+			if err != nil {
+				return nil, err
+			}
+			if parent.Tx == nil || parent.Tx.TxHash() != hash {
+				return nil, errp.Newf("missing funding transaction %s", hash)
+			}
+			return parent.Tx, nil
+		})
+	})
 	if err != nil {
 		return "", errp.WithMessage(err, "Failed to sign transaction")
 	}
 
-	account.log.Info("Signed transaction is broadcasted")
-	if err := account.coin.Blockchain().TransactionBroadcast(signedTx); err != nil {
+	change := -1
+	var owned []uint32
+	for i, out := range signedTx.TxOut {
+		if account.AddressByID(addresses.NewAddressID(out.PkScript)) != nil {
+			owned = append(owned, uint32(i))
+		}
+		if txProposal.ChangeAddress != nil && i != txProposal.OutIndex && bytes.Equal(out.PkScript, txProposal.ChangeAddress.PubkeyScript()) {
+			change = i
+		}
+	}
+	if err := account.transactions.SubmitSigned(signedTx, change, owned); err != nil {
 		return "", err
 	}
+	account.activeTxProposal = nil
 
 	if err := account.SetTxNote(signedTx.TxHash().String(), txNote); err != nil {
 		// Not critical.

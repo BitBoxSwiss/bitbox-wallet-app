@@ -13,42 +13,12 @@ type Interface struct {
 	mock.Mock
 }
 
-// HeaderByHeight provides a mock function with given fields: _a0
-func (_m *Interface) HeaderByHeight(_a0 int) (*wire.BlockHeader, error) {
-	ret := _m.Called(_a0)
-
-	if len(ret) == 0 {
-		panic("no return value specified for HeaderByHeight")
-	}
-
-	var r0 *wire.BlockHeader
-	var r1 error
-	if rf, ok := ret.Get(0).(func(int) (*wire.BlockHeader, error)); ok {
-		return rf(_a0)
-	}
-	if rf, ok := ret.Get(0).(func(int) *wire.BlockHeader); ok {
-		r0 = rf(_a0)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*wire.BlockHeader)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(int) error); ok {
-		r1 = rf(_a0)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// Initialize provides a mock function with no fields
-func (_m *Interface) Initialize() error {
+// Close provides a mock function with no fields
+func (_m *Interface) Close() error {
 	ret := _m.Called()
 
 	if len(ret) == 0 {
-		panic("no return value specified for Initialize")
+		panic("no return value specified for Close")
 	}
 
 	var r0 error
@@ -111,26 +81,8 @@ func (_m *Interface) SubscribeEvent(f func(headers.Event)) func() {
 	return r0
 }
 
-// TipHeight provides a mock function with no fields
-func (_m *Interface) TipHeight() int {
-	ret := _m.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for TipHeight")
-	}
-
-	var r0 int
-	if rf, ok := ret.Get(0).(func() int); ok {
-		r0 = rf()
-	} else {
-		r0 = ret.Get(0).(int)
-	}
-
-	return r0
-}
-
 // VerifiedHeaderByHeight provides a mock function with given fields: _a0
-func (_m *Interface) VerifiedHeaderByHeight(_a0 int) (*wire.BlockHeader, error) {
+func (_m *Interface) VerifiedHeaderByHeight(_a0 int) (*wire.BlockHeader, int, error) {
 	ret := _m.Called(_a0)
 
 	if len(ret) == 0 {
@@ -138,8 +90,9 @@ func (_m *Interface) VerifiedHeaderByHeight(_a0 int) (*wire.BlockHeader, error) 
 	}
 
 	var r0 *wire.BlockHeader
-	var r1 error
-	if rf, ok := ret.Get(0).(func(int) (*wire.BlockHeader, error)); ok {
+	var r1 int
+	var r2 error
+	if rf, ok := ret.Get(0).(func(int) (*wire.BlockHeader, int, error)); ok {
 		return rf(_a0)
 	}
 	if rf, ok := ret.Get(0).(func(int) *wire.BlockHeader); ok {
@@ -150,13 +103,19 @@ func (_m *Interface) VerifiedHeaderByHeight(_a0 int) (*wire.BlockHeader, error) 
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(int) error); ok {
+	if rf, ok := ret.Get(1).(func(int) int); ok {
 		r1 = rf(_a0)
 	} else {
-		r1 = ret.Error(1)
+		r1 = ret.Get(1).(int)
 	}
 
-	return r0, r1
+	if rf, ok := ret.Get(2).(func(int) error); ok {
+		r2 = rf(_a0)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
 }
 
 // NewInterface creates a new instance of Interface. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.

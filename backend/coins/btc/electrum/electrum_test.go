@@ -3,15 +3,21 @@
 package electrum
 
 import (
+	"context"
 	"crypto/tls"
+	"encoding/json"
 	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/config"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
+	"github.com/BitBoxSwiss/block-client-go/electrum"
+	"github.com/BitBoxSwiss/block-client-go/jsonrpc/types"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -117,6 +123,63 @@ func TestEstablishConnectionTLS(t *testing.T) {
 				t.Fatal("establishConnection took too long to return")
 			case <-done:
 				// ok
+			}
+		})
+	}
+}
+
+// A wrong-height proof is invalid, while a server error with identical wording supplies
+// no evidence. The decision must come from an actual JSON-RPC result.
+func TestMerkleHeightMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reply   map[string]any
+		invalid bool
+	}{
+		{"wrong height", map[string]any{"result": map[string]any{"block_height": 12, "merkle": []string{}, "pos": 0}}, true},
+		{"RPC error", map[string]any{"error": map[string]string{"message": "height should be 10, but got 12"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := &electrum.Options{SoftwareVersion: "wallet-test", MethodTimeout: time.Second, PingInterval: -1,
+				Dial: func() (net.Conn, error) {
+					clientConn, serverConn := net.Pipe()
+					go func() {
+						defer serverConn.Close()
+						decoder, encoder := json.NewDecoder(serverConn), json.NewEncoder(serverConn)
+						for {
+							var req types.Request
+							if decoder.Decode(&req) != nil {
+								return
+							}
+							reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+							switch req.Method {
+							case "server.version":
+								reply["result"] = []string{"fixture", "1.4"}
+							case "blockchain.transaction.get_merkle":
+								for k, v := range tc.reply {
+									reply[k] = v
+								}
+							default:
+								return
+							}
+							if encoder.Encode(reply) != nil {
+								return
+							}
+						}
+					}()
+					return clientConn, nil
+				}}
+			peer, err := electrum.Connect(opts)
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			c := &client{client: peer, opts: opts, ctx: ctx, cancel: cancel}
+			defer c.Close()
+			_, err = c.GetMerkle(chainhash.Hash{}, 10)
+			require.Error(t, err)
+			if tc.invalid {
+				require.ErrorIs(t, err, blockchain.ErrInvalidMerkleProof)
+			} else {
+				require.NotErrorIs(t, err, blockchain.ErrInvalidMerkleProof)
 			}
 		})
 	}

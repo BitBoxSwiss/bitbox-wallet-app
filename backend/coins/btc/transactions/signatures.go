@@ -6,41 +6,36 @@ import (
 	"fmt"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
 // verifyHistorySignatures checks newly added history entries and cached spenders of newly discovered
-// wallet outputs. The input index only records one spender per output, so we inspect all cached
-// transactions when outputs are discovered to cover conflicting spends as well.
+// wallet outputs, including every transaction spending a contested output.
 func (transactions *Transactions) verifyHistorySignatures(
 	dbTx DBTxInterface,
 	txsToCheck map[chainhash.Hash]*wire.MsgTx,
 	newOutputs map[wire.OutPoint]struct{},
 ) error {
-	if len(newOutputs) > 0 {
-		txHashes, err := dbTx.Transactions()
+	for op := range newOutputs {
+		spenders, err := dbTx.Spenders(op)
 		if err != nil {
 			return err
 		}
-		for _, txHash := range txHashes {
-			if _, ok := txsToCheck[txHash]; ok {
+		for _, hash := range spenders {
+			if _, ok := txsToCheck[hash]; ok {
 				continue
 			}
-			txInfo, err := dbTx.TxInfo(txHash)
+			info, err := dbTx.TxInfo(hash)
 			if err != nil {
 				return err
 			}
-			if txInfo.Tx == nil {
-				return errp.Newf("missing transaction %s", txHash)
+			if info.Tx == nil {
+				return errp.Newf("missing transaction %s", hash)
 			}
-			for _, txIn := range txInfo.Tx.TxIn {
-				if _, ok := newOutputs[txIn.PreviousOutPoint]; ok {
-					txsToCheck[txHash] = txInfo.Tx
-					break
-				}
-			}
+			txsToCheck[hash] = info.Tx
 		}
 	}
 	for _, tx := range txsToCheck {
@@ -57,14 +52,18 @@ func (transactions *Transactions) verifyHistorySignatures(
 func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.MsgTx) error {
 	previousOutputs := txscript.NewMultiPrevOutFetcher(nil)
 	var ownInputs []int
+	var inputTotal btcutil.Amount
 	hasTaproot := false
 	for index, txIn := range tx.TxIn {
-		output, err := dbTx.KnownOutput(txIn.PreviousOutPoint)
+		output, _, err := dbTx.KnownOutput(txIn.PreviousOutPoint)
 		if err != nil {
 			return err
 		}
 		if output == nil {
 			continue
+		}
+		if err := transactions.addAmount(&inputTotal, output.Value); err != nil {
+			return err
 		}
 		ownInputs = append(ownInputs, index)
 		previousOutputs.AddPrevOut(txIn.PreviousOutPoint, output)
@@ -72,6 +71,16 @@ func (transactions *Transactions) verifyOwnInputs(dbTx DBTxInterface, tx *wire.M
 	}
 	if len(ownInputs) == 0 {
 		return nil
+	}
+
+	if len(ownInputs) == len(tx.TxIn) {
+		total, err := transactions.outputTotal(tx)
+		if err != nil {
+			return err
+		}
+		if total > inputTotal {
+			return errp.New("transaction outputs exceed wallet inputs")
+		}
 	}
 
 	// Segwit v0 sighashes do not commit to the other inputs' amounts or scripts. Empty scripts
@@ -117,11 +126,11 @@ func (transactions *Transactions) fetchPrevOutputs(
 		}
 		parent := parents[outPoint.Hash]
 		if parent == nil {
-			var err error
-			parent, _, err = transactions.getTransactionCached(dbTx, outPoint.Hash, 0)
+			info, err := transactions.getTransactionCached(dbTx, outPoint.Hash)
 			if err != nil {
 				return errp.WithMessage(err, "failed to get previous output for signature verification")
 			}
+			parent = info.Tx
 			parents[outPoint.Hash] = parent
 		}
 		if uint64(outPoint.Index) >= uint64(len(parent.TxOut)) {

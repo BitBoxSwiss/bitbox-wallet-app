@@ -21,6 +21,7 @@ type TProps = {
   internalID: string;
   note: string;
   status: TTransactionStatus;
+  verificationFailed?: boolean;
   type: TTransactionType;
   numConfirmations: number;
   numConfirmationsComplete: number;
@@ -36,6 +37,7 @@ export const TxDetailsDialog = ({
   internalID,
   note,
   status,
+  verificationFailed,
   type,
   numConfirmations,
   numConfirmationsComplete,
@@ -83,6 +85,7 @@ export const TxDetailsDialog = ({
         <div className={styles.container} data-testid="tx-details-container" >
           <TxDetailHeader
             status={status}
+            verificationFailed={verificationFailed}
             numConfirmations={numConfirmations}
             numConfirmationsComplete={numConfirmationsComplete}
             type={type}
