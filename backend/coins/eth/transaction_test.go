@@ -24,7 +24,6 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	ethereum "github.com/ethereum/go-ethereum"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/sirupsen/logrus"
@@ -177,8 +176,7 @@ func signTransaction(
 
 func setTransactionSigningKeystore(t *testing.T, account *Account, expectedChainID uint64) {
 	t.Helper()
-	privateKey, err := crypto.HexToECDSA(strings.Repeat("1", 64))
-	require.NoError(t, err)
+	privateKey := testAccountPrivateKey(t)
 
 	account.Config().ConnectKeystore = func() (keystore.Keystore, error) {
 		return &keystoremock.KeystoreMock{

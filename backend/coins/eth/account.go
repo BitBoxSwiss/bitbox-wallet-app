@@ -656,6 +656,9 @@ func (account *Account) SendTx(txNote string) (string, error) {
 		transaction = txProposal.Tx
 	}
 
+	if err := verifySignedTransaction(transaction, account.coin.ChainID(), account.address.Address); err != nil {
+		return "", err
+	}
 	if err := account.PendingTransactions().send(account.coin.client, sender, transaction); err != nil {
 		if errp.Cause(err) == ErrBroadcastUncertain {
 			// An unresolved broadcast is reserved across accounts; retry these exact bytes.

@@ -41,6 +41,26 @@ type SignTransactionArgs struct {
 	Transaction TransactionRequest
 }
 
+// verifySignedTransaction checks that the signature belongs to the expected chain and account.
+func verifySignedTransaction(transaction *types.Transaction, chainID uint64, expectedSender ethcommon.Address) error {
+	if transaction == nil {
+		return errp.New("missing signed transaction")
+	}
+	expectedChainID := new(big.Int).SetUint64(chainID)
+	// Require replay protection for legacy transactions as well.
+	if transaction.ChainId().Cmp(expectedChainID) != 0 {
+		return errp.WithStack(types.ErrInvalidChainId)
+	}
+	sender, err := types.Sender(types.LatestSignerForChainID(expectedChainID), transaction)
+	if err != nil {
+		return errp.WithMessage(err, "could not verify transaction signature")
+	}
+	if sender != expectedSender {
+		return errp.New("transaction signer does not match account")
+	}
+	return nil
+}
+
 // SignTransaction validates, signs, and optionally broadcasts an EVM transaction request.
 // When the broadcast may still confirm, it returns the signed transaction together with
 // ErrBroadcastUncertain so the caller can show its hash.
@@ -124,6 +144,9 @@ func SignTransaction(
 		}
 	}
 	if err := keystore.SignTransaction(txProposal); err != nil {
+		return nil, err
+	}
+	if err := verifySignedTransaction(txProposal.Tx, args.ChainID, expectedSender); err != nil {
 		return nil, err
 	}
 	if args.Broadcast {
