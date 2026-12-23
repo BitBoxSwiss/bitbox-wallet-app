@@ -71,55 +71,28 @@ class SourceDateEpochTests(unittest.TestCase):
                     self.assertEqual(result.stdout, "1.2.3 1770000000\n")
                     self.assertEqual(result.stderr, "")
 
-    # Inherited Git paths must not substitute a different repository's commit timestamp.
+    # A Git stub rejects inherited repository paths without relying on the checkout's history.
     def test_inherited_git_paths(self):
-        def git(*args):
-            return subprocess.run(
-                ["git", *args], cwd=REPO, env=self.env, check=True,
-                capture_output=True, text=True,
-            ).stdout.strip()
-
-        commits = [line.split() for line in git(
-            "log", "--no-show-signature", "-50", "--format=%H %ct",
-        ).splitlines()]
-        epoch = commits[0][1]
-        other_commit = next((commit for commit, timestamp in commits if timestamp != epoch), None)
-        if other_commit is None:
-            self.skipTest("Requires two existing commits with different timestamps")
-
-        # Reuse existing objects so the fixture needs no new commits or signing configuration.
-        foreign = self.root.parent / "foreign.git"
-        git("clone", "--quiet", "--shared", "--bare", str(REPO), str(foreign))
-        git("--git-dir", str(foreign), "update-ref", "HEAD", other_commit)
-        (self.root / ".git").write_text(f"gitdir: {git('rev-parse', '--absolute-git-dir')}\n")
-        shutil.copyfile(REPO / "APP_VERSION", self.root / "APP_VERSION")
-        (self.root / "scripts").mkdir()
-        shutil.copyfile(REPO / "scripts/source-date-epoch.sh", self.root / "scripts/source-date-epoch.sh")
-        (self.root / "print-epoch.mk").write_text(
-            "include env.mk.inc\n"
-            "print-epoch:\n"
-            '\t@printf "%s\\n" "$$SOURCE_DATE_EPOCH"\n'
+        git = self.root / "git"
+        git.write_text(
+            "#!/bin/sh\n"
+            'if env | grep -q "^GIT_"; then exit 1; fi\n'
+            "echo 1770000000\n"
         )
-        empty_objects = self.root.parent / "empty-objects"
-        empty_objects.mkdir()
-        inherited = {
-            "GIT_DIR": str(foreign),
-            "GIT_WORK_TREE": str(foreign),
-            "GIT_COMMON_DIR": str(foreign),
-            "GIT_INDEX_FILE": str(foreign / "index"),
-            "GIT_OBJECT_DIRECTORY": str(empty_objects),
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(foreign / "objects"),
+        git.chmod(0o755)
+        env = {
+            **self.env,
+            "PATH": f"{self.root}{os.pathsep}{self.env['PATH']}",
+            "GIT_DIR": "foreign",
+            "GIT_WORK_TREE": "foreign",
+            "GIT_COMMON_DIR": "foreign",
+            "GIT_INDEX_FILE": "foreign/index",
             "GIT_NAMESPACE": "foreign",
+            "GIT_OBJECT_DIRECTORY": "foreign/objects",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": "foreign/alternate",
         }
-        for overrides in ({"GIT_DIR": str(foreign)}, {"GIT_COMMON_DIR": str(foreign)}, inherited):
-            with self.subTest(overrides=overrides):
-                result = subprocess.run(
-                    ["make", "--no-print-directory", "-f", "print-epoch.mk", "print-epoch"],
-                    cwd=self.root, env={**self.env, **overrides}, capture_output=True, text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, epoch + "\n")
-                self.assertEqual(result.stderr, "")
+        epoch = subprocess.check_output(["sh", REPO / "scripts/source-date-epoch.sh"], env=env)
+        self.assertEqual(epoch, b"1770000000\n")
 
 
 if __name__ == "__main__":
