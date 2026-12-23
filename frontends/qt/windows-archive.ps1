@@ -30,15 +30,15 @@ if ($Installer) {
     if (!$nsis) { throw 'NSIS is required for installer packaging. Install it with: choco install nsis' }
 }
 # Make runs this in a fresh PowerShell process; environment changes end with it.
-# Keep OS facilities and the shared Go settings from make qt-windows.
+# Keep OS facilities and the shared build settings from make qt-windows.
 # Compiler flags, Go/npm configuration, Qt overrides, Visual Studio developer shells,
 # shell startup files and the caller's PATH must not leak in.
 # Keep Git's system and user config so status uses the checkout's line-ending rules.
 $keep = @('SystemRoot','SystemDrive','windir','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
     'ProgramData','LOCALAPPDATA','APPDATA','USERPROFILE','USERNAME','COMPUTERNAME','OS','PROCESSOR_ARCHITECTURE',
     'PSModulePath','TEMP','TMP','HTTP_PROXY','HTTPS_PROXY','NO_PROXY','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS')
-# Preserve the Go module settings exported by env.mk.inc.
-$keep += @('GOENV','GOWORK')
+# Preserve the build settings exported by env.mk.inc.
+$keep += @('GOENV','GOWORK','SOURCE_DATE_EPOCH')
 foreach ($key in [Environment]::GetEnvironmentVariables().Keys) {
     if ($key -notin $keep) { [Environment]::SetEnvironmentVariable($key, $null) }
 }
@@ -92,11 +92,6 @@ $excludedPluginNames = Get-ChildItem -Path "$($tools.qt)\plugins\*\*.dll" -File 
     Where-Object { $_.BaseName -notin $allowedPluginNames } | ForEach-Object BaseName | Sort-Object -Unique
 $env:BITBOX_QT_EXCLUDE_PLUGINS = $excludedPluginNames -join ','
 
-# Keep Git's signature display settings out of the machine-readable timestamp.
-$env:SOURCE_DATE_EPOCH = Invoke-Native "$($tools.git)\cmd\git.exe" @('-C', $root, 'show', '--no-show-signature', '-s', '--format=%ct', 'HEAD')
-if ($env:SOURCE_DATE_EPOCH -notmatch '\A[0-9]+\z') {
-    throw 'Git did not return a valid commit timestamp.'
-}
 Write-Host "Building the working tree at $root"
 Push-Location -LiteralPath $root
 try {
