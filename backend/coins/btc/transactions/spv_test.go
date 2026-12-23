@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
 	accountsMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	bm "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain/mocks"
@@ -35,10 +36,6 @@ type testChain struct {
 
 func (c *testChain) VerifiedHeaderByHeight(height int) (*wire.BlockHeader, int, error) {
 	return c.blocks[height], c.tip, nil
-}
-
-func (c *testChain) HeaderByHeight(height int) (*wire.BlockHeader, error) {
-	return c.blocks[height], nil
 }
 
 func (c *testChain) SubscribeEvent(f func(headers.Event)) func() {
@@ -70,6 +67,11 @@ func proofBlock(height int, hashes ...chainhash.Hash) (*wire.BlockHeader, []*blo
 	return &wire.BlockHeader{Timestamp: time.Unix(int64(height), 0), MerkleRoot: level[0]}, proofs
 }
 
+func paymentBlock(height int, hash chainhash.Hash) (*wire.BlockHeader, *blockchain.GetMerkleResult) {
+	header, proofs := proofBlock(height, hash)
+	return header, proofs[0]
+}
+
 func openSPVWallet(t *testing.T, path string, c headers.Interface, b *bm.BlockchainMock) (*transactions.Transactions, func()) {
 	t.Helper()
 	db, err := transactionsdb.NewDB(path)
@@ -79,6 +81,56 @@ func openSPVWallet(t *testing.T, path string, c headers.Interface, b *bm.Blockch
 	n.On("Delete", mock.Anything).Return(nil)
 	wallet := transactions.NewTransactions(&chaincfg.TestNet3Params, db, c, func() {}, b, n, logging.Get().WithGroup("test"))
 	return wallet, func() { wallet.Close(); require.NoError(t, db.Close()) }
+}
+
+func walletHistory(t *testing.T, wallet *transactions.Transactions) accounts.OrderedTransactions {
+	t.Helper()
+	history, err := wallet.Transactions(func(blockchain.ScriptHashHex) bool { return false })
+	require.NoError(t, err)
+	return history
+}
+
+// A successful or rejected proof for a replaced block must leave the payment pending.
+func TestSPVStaleResponse(t *testing.T) {
+	for _, proofErr := range []error{nil, blockchain.ErrInvalidMerkleProof} {
+		synctest.Test(t, func(t *testing.T) {
+			address := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+			payment := newTx(chainhash.HashH(nil), 1, address, 500)
+			hash := payment.TxHash()
+			block, proof := paymentBlock(10, hash)
+			c := &testChain{tip: 12, blocks: map[int]*wire.BlockHeader{10: block}}
+			release := make(chan struct{})
+			requested := false
+			b := &bm.BlockchainMock{
+				MockGetMerkle: func(chainhash.Hash, int) (*blockchain.GetMerkleResult, error) {
+					requested = true
+					<-release
+					if proofErr != nil {
+						return nil, proofErr
+					}
+					return proof, nil
+				},
+			}
+			path := filepath.Join(t.TempDir(), "wallet.db")
+			db, err := transactionsdb.NewDB(path)
+			require.NoError(t, err)
+			require.NoError(t, transactions.DBUpdate(db, func(w transactions.DBTxInterface) error { return w.PutTx(hash, payment, 10) }))
+			require.NoError(t, db.Close())
+			wallet, closeWallet := openSPVWallet(t, path, c, b)
+			defer closeWallet()
+			synctest.Wait()
+			require.True(t, requested)
+			c.blocks[10] = &wire.BlockHeader{Nonce: 1}
+			close(release)
+			synctest.Wait()
+			// Restore the original block so a wrongly saved proof would be visible.
+			c.blocks[10] = block
+			list := walletHistory(t, wallet)
+			require.Len(t, list, 1)
+			require.Equal(t, accounts.SPVAwaiting, list[0].SPVStatus)
+			require.Zero(t, list[0].NumConfirmations)
+		})
+	}
 }
 
 // Slow servers can occupy at most four requests. Missing proofs and timeouts

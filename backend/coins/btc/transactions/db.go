@@ -57,7 +57,7 @@ type DBTxInterface interface {
 
 	// PutTx indexes transaction inputs and stores the reported height (according to
 	// https://github.com/kyuupichan/electrumx/blob/46f245891cb62845f9eec0f9549526a7e569eb03/docs/protocol-basics.rst#status).
-	PutTx(txHash chainhash.Hash, tx *wire.MsgTx, height int, headerTimestamp *time.Time) error
+	PutTx(txHash chainhash.Hash, tx *wire.MsgTx, height int) error
 
 	// DeleteTx removes the transaction, its input reservations, active outputs and proof indexes.
 	DeleteTx(txHash chainhash.Hash) error

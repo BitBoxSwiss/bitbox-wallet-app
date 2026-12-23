@@ -31,36 +31,6 @@ func (_m *Interface) Close() error {
 	return r0
 }
 
-// HeaderByHeight provides a mock function with given fields: _a0
-func (_m *Interface) HeaderByHeight(_a0 int) (*wire.BlockHeader, error) {
-	ret := _m.Called(_a0)
-
-	if len(ret) == 0 {
-		panic("no return value specified for HeaderByHeight")
-	}
-
-	var r0 *wire.BlockHeader
-	var r1 error
-	if rf, ok := ret.Get(0).(func(int) (*wire.BlockHeader, error)); ok {
-		return rf(_a0)
-	}
-	if rf, ok := ret.Get(0).(func(int) *wire.BlockHeader); ok {
-		r0 = rf(_a0)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*wire.BlockHeader)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(int) error); ok {
-		r1 = rf(_a0)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
 // Status provides a mock function with no fields
 func (_m *Interface) Status() (*headers.Status, error) {
 	ret := _m.Called()
@@ -106,24 +76,6 @@ func (_m *Interface) SubscribeEvent(f func(headers.Event)) func() {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(func())
 		}
-	}
-
-	return r0
-}
-
-// TipHeight provides a mock function with no fields
-func (_m *Interface) TipHeight() int {
-	ret := _m.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for TipHeight")
-	}
-
-	var r0 int
-	if rf, ok := ret.Get(0).(func() int); ok {
-		r0 = rf()
-	} else {
-		r0 = ret.Get(0).(int)
 	}
 
 	return r0

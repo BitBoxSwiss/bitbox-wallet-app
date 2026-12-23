@@ -259,7 +259,7 @@ func (tx *Tx) TxInfo(txHash chainhash.Hash) (
 }
 
 // PutTx updates the reported height. A server cannot withdraw a valid local proof.
-func (tx *Tx) PutTx(hash chainhash.Hash, msgTx *wire.MsgTx, height int, headerTimestamp *time.Time) error {
+func (tx *Tx) PutTx(hash chainhash.Hash, msgTx *wire.MsgTx, height int) error {
 	info, err := tx.TxInfo(hash)
 	if err != nil {
 		return err
@@ -274,9 +274,6 @@ func (tx *Tx) PutTx(hash chainhash.Hash, msgTx *wire.MsgTx, height int, headerTi
 		info.Inclusion = &transactions.Inclusion{}
 	}
 	info.Tx, info.Height = msgTx, height
-	if headerTimestamp != nil {
-		info.HeaderTimestamp = headerTimestamp
-	}
 	if changed && (info.Inclusion == nil || info.Inclusion.BlockHash == nil || info.Inclusion.Failed) {
 		if err := tx.checkParents(msgTx); err != nil {
 			return err

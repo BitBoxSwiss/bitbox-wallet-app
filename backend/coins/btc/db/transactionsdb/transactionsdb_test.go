@@ -100,7 +100,7 @@ func TestTxSerialization(t *testing.T) {
 	}
 	txHash := tx.TxHash()
 
-	dbTx.PutTx(txHash, tx, 999, nil)
+	dbTx.PutTx(txHash, tx, 999)
 
 	retrievedTx, err := dbTx.TxInfo(txHash)
 	require.NoError(t, err)
@@ -187,9 +187,6 @@ func TestTxQuick(t *testing.T) {
 			txOuts []wire.TxOut,
 			txLocktime uint32,
 			expectedHeight int,
-			setHeaderTimestamp bool,
-			headerTimestampSeconds int32,
-			headerTimestampNanos uint32,
 		) bool {
 			txInRefs := make([]*wire.TxIn, len(txIns))
 			for k, v := range txIns {
@@ -206,13 +203,7 @@ func TestTxQuick(t *testing.T) {
 				LockTime: txLocktime,
 			}
 			expectedTxHash := expectedTx.TxHash()
-			var headerTimestamp *time.Time
-			if setHeaderTimestamp {
-				nanos := int64(headerTimestampNanos % 1e9)
-				timestamp := time.Unix(int64(headerTimestampSeconds), nanos)
-				headerTimestamp = &timestamp
-			}
-			if err := tx.PutTx(expectedTxHash, expectedTx, expectedHeight, headerTimestamp); err != nil {
+			if err := tx.PutTx(expectedTxHash, expectedTx, expectedHeight); err != nil {
 				return false
 			}
 			txInfo, err := tx.TxInfo(expectedTxHash)
@@ -228,14 +219,7 @@ func TestTxQuick(t *testing.T) {
 			if txInfo.Height != expectedHeight {
 				return false
 			}
-			if setHeaderTimestamp {
-				if txInfo.HeaderTimestamp == nil {
-					return false
-				}
-				if txInfo.HeaderTimestamp.UnixNano() != headerTimestamp.UnixNano() {
-					return false
-				}
-			} else if txInfo.HeaderTimestamp != nil {
+			if txInfo.Inclusion == nil || txInfo.HeaderTimestamp != nil {
 				return false
 			}
 			if txInfo.CreatedTimestamp == nil {
@@ -287,11 +271,11 @@ func TestPutTxHeightInvalidatesRejection(t *testing.T) {
 		}
 		txHash := msgTx.TxHash()
 
-		require.NoError(t, tx.PutTx(txHash, msgTx, 100, nil))
+		require.NoError(t, tx.PutTx(txHash, msgTx, 100))
 
 		block := chainhash.HashH(nil)
 		require.NoError(t, tx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block, Failed: true}))
-		require.NoError(t, tx.PutTx(txHash, msgTx, 101, nil))
+		require.NoError(t, tx.PutTx(txHash, msgTx, 101))
 
 		txInfo, err := tx.TxInfo(txHash)
 		require.NoError(t, err)
@@ -512,8 +496,8 @@ func TestKnownOutputAfterRemoval(t *testing.T) {
 	known, err := tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Nil(t, known)
-	require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0, nil))
-	require.NoError(t, tx.PutTx(replacement.TxHash(), replacement, 0, nil))
+	require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0))
+	require.NoError(t, tx.PutTx(replacement.TxHash(), replacement, 0))
 	require.NoError(t, tx.PutOutput(outPoint, output))
 	known, err = tx.KnownOutput(outPoint)
 	require.NoError(t, err)
@@ -685,12 +669,12 @@ func TestLegacyFundingTransitions(t *testing.T) {
 				case "remove spend":
 					require.NoError(t, tx.DeleteTx(spend.TxHash()))
 				case "height change":
-					require.NoError(t, tx.PutTx(op.Hash, parent, 6, nil))
+					require.NoError(t, tx.PutTx(op.Hash, parent, 6))
 				case "rediscover":
 					require.NoError(t, tx.DeleteTx(op.Hash))
-					require.NoError(t, tx.PutTx(op.Hash, parent, 5, nil))
+					require.NoError(t, tx.PutTx(op.Hash, parent, 5))
 				case "pending spend":
-					require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0, nil))
+					require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0))
 				}
 				pending, err = tx.UnverifiedTransactions()
 				require.NoError(t, err)

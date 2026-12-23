@@ -14,6 +14,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/addresses"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	blockchainMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain/mocks"
+	headersMock "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/headers/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/config"
@@ -334,6 +335,7 @@ func mockUnifiedAccount(t *testing.T) *Account {
 	require.NoError(t, account.Initialize())
 	require.Eventually(t, account.Synced, time.Second, time.Millisecond*200)
 	account.ensureAddresses()
+	account.coin.headers = &headersMock.Interface{}
 	return account
 }
 
@@ -360,13 +362,22 @@ func putWalletTransaction(
 	t.Helper()
 	err := transactions.DBUpdate(account.db, func(dbTx transactions.DBTxInterface) error {
 		txHash := tx.TxHash()
-		if err := dbTx.PutTx(txHash, tx, height, timestamp); err != nil {
+		if err := dbTx.PutTx(txHash, tx, height); err != nil {
 			return err
 		}
 		for _, scriptHash := range scriptHashes {
 			if err := dbTx.AddAddressToTx(txHash, scriptHash); err != nil {
 				return err
 			}
+		}
+		if height > 0 {
+			header := &wire.BlockHeader{MerkleRoot: txHash}
+			if timestamp != nil {
+				header.Timestamp = *timestamp
+			}
+			block := header.BlockHash()
+			account.coin.headers.(*headersMock.Interface).On("VerifiedHeaderByHeight", height).Return(header, 120, nil)
+			return dbTx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block})
 		}
 		return nil
 	})
@@ -484,7 +495,7 @@ func TestGetUsedAddressesMixedScriptTypes(t *testing.T) {
 	require.Equal(t, secondTimestamp, *secondResult.LastUsed)
 }
 
-func TestGetUsedAddressesSortsByHeightWhenTimestampMissing(t *testing.T) {
+func TestGetUsedAddressesSortsByHeightWhenTimestampsMatch(t *testing.T) {
 	account := mockUnifiedAccount(t)
 
 	firstUnusedReceive, err := account.subaccounts[0].receiveAddresses.GetUnused()
@@ -523,8 +534,7 @@ func TestGetUsedAddressesSortsByHeightWhenTimestampMissing(t *testing.T) {
 	require.Len(t, usedAddresses, 2)
 	require.Equal(t, secondAddress.ID(), usedAddresses[0].AddressID)
 	require.Equal(t, firstAddress.ID(), usedAddresses[1].AddressID)
-	require.Nil(t, usedAddresses[0].LastUsed)
-	require.Nil(t, usedAddresses[1].LastUsed)
+	require.Equal(t, usedAddresses[0].LastUsed, usedAddresses[1].LastUsed)
 }
 
 func TestGetUsedAddressesFatalError(t *testing.T) {

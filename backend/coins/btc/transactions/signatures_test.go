@@ -343,7 +343,7 @@ func TestWalletInputSignaturesExistingHistory(t *testing.T) {
 	cached.TxIn[0].Witness = nil
 	require.Equal(t, spend.TxHash(), cached.TxHash())
 	require.NoError(t, transactions.DBUpdate(s.db, func(db transactions.DBTxInterface) error {
-		return db.PutTx(cached.TxHash(), cached, 0, nil)
+		return db.PutTx(cached.TxHash(), cached, 0)
 	}))
 
 	incoming := newTx(chainhash.HashH(nil), 1, address, 2000)

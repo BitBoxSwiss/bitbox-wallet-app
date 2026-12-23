@@ -109,6 +109,9 @@ type TransactionData struct {
 
 	// --- Fields only used by BTC follow:
 
+	// SPVStatus describes local inclusion verification for newly indexed transactions.
+	SPVStatus SPVStatus
+
 	// FeeRatePerKb is the fee rate of the tx (fee / tx size).
 	FeeRatePerKb *btcutil.Amount
 	// VSize is the tx virtual size in

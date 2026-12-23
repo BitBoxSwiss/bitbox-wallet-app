@@ -91,8 +91,6 @@ type Interface interface {
 	Close() error
 	SubscribeEvent(f func(Event)) func()
 	VerifiedHeaderByHeight(int) (*wire.BlockHeader, int, error)
-	HeaderByHeight(int) (*wire.BlockHeader, error)
-	TipHeight() int
 	Status() (*Status, error)
 }
 
@@ -182,8 +180,7 @@ func (headers *Headers) SubscribeEvent(f func(event Event)) func() {
 	}
 }
 
-// TipHeight returns the advertised target for legacy history.
-func (headers *Headers) TipHeight() int {
+func (headers *Headers) advertisedHeight() int {
 	defer headers.lock.RLock()()
 	return headers.targetHeight
 }
@@ -280,7 +277,7 @@ func (headers *Headers) download() {
 		}
 		// A shorter branch can have more work after a retarget. When the server has no
 		// extension, compare its announced tip before considering a replacement.
-		target := headers.TipHeight()
+		target := headers.advertisedHeight()
 		if len(headersResult.Headers) == 0 && target <= tip && tip-target < reorgLimit {
 			atTarget, err := headers.blockchain.Headers(target, 1)
 			if err != nil || atTarget == nil || len(atTarget.Headers) != 1 || atTarget.Headers[0] == nil {
@@ -552,13 +549,6 @@ func (headers *Headers) VerifiedHeaderByHeight(height int) (*wire.BlockHeader, i
 	}
 	header, err := headers.db.HeaderByHeight(height)
 	return header, tip, err
-}
-
-// HeaderByHeight returns the header at the given height. Returns nil if the headers are not synced
-// up to this height yet.
-func (headers *Headers) HeaderByHeight(height int) (*wire.BlockHeader, error) {
-	defer headers.lock.RLock()()
-	return headers.db.HeaderByHeight(height)
 }
 
 func (headers *Headers) kick() {

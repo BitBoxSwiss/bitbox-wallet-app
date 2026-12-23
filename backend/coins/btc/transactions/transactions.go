@@ -13,7 +13,6 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/util"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
-	"github.com/BitBoxSwiss/bitbox-wallet-app/util/locker"
 	btcdBlockchain "github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
@@ -92,10 +91,6 @@ type Transactions struct {
 	log        *logrus.Entry
 
 	closeOnce sync.Once
-
-	headerTimestampCacheLock locker.Locker
-	// headerTimestampCache maps confirmed block heights to the corresponding header timestamp.
-	headerTimestampCache map[int]*time.Time
 }
 
 // NewTransactions creates a new instance of Transactions.
@@ -114,8 +109,6 @@ func NewTransactions(
 		quit:       make(chan struct{}),
 		db:         db,
 		headers:    headers,
-
-		headerTimestampCache: map[int]*time.Time{},
 
 		onChange:   onChange,
 		blockchain: blockchain,
@@ -142,63 +135,6 @@ func (transactions *Transactions) isClosed() bool {
 	default:
 		return false
 	}
-}
-
-func (transactions *Transactions) getCachedTimestampAtHeight(height int, txInfoHeaderTimestamp *time.Time) *time.Time {
-	// Cache by height only works for confirmed txs.
-	if height > 0 {
-		unlock := transactions.headerTimestampCacheLock.RLock()
-		if cached, ok := transactions.headerTimestampCache[height]; ok {
-			unlock()
-			return cached
-		}
-		unlock()
-	}
-
-	// If the tx timestamp is already known from the db, use it and populate the cache.
-	if txInfoHeaderTimestamp != nil {
-		if height > 0 {
-			unlock := transactions.headerTimestampCacheLock.Lock()
-			transactions.headerTimestampCache[height] = txInfoHeaderTimestamp
-			unlock()
-		}
-		return txInfoHeaderTimestamp
-	}
-
-	if height <= 0 {
-		return nil
-	}
-
-	// Try to get the header timestamp from already-synced headers.
-	header, err := transactions.headers.HeaderByHeight(height)
-	if err != nil {
-		transactions.log.WithError(err).Error("HeaderByHeight")
-	} else if header != nil {
-		timestamp := header.Timestamp
-		headerTimestamp := &timestamp
-		unlock := transactions.headerTimestampCacheLock.Lock()
-		transactions.headerTimestampCache[height] = headerTimestamp
-		unlock()
-		return headerTimestamp
-	}
-
-	headersResult, err := transactions.blockchain.Headers(height, 1)
-	if err != nil {
-		transactions.log.WithError(err).Error("blockchain.Headers")
-		return nil
-	}
-	if len(headersResult.Headers) != 1 {
-		transactions.log.WithFields(logrus.Fields{"height": height, "headers": len(headersResult.Headers)}).
-			Error("unexpected headers result size")
-		return nil
-	}
-	timestamp := headersResult.Headers[0].Timestamp
-	headerTimestamp := &timestamp
-
-	unlock := transactions.headerTimestampCacheLock.Lock()
-	transactions.headerTimestampCache[height] = headerTimestamp
-	unlock()
-	return headerTimestamp
 }
 
 func (transactions *Transactions) allInputsOurs(dbTx DBTxInterface, transaction *wire.MsgTx) (bool, error) {
@@ -235,7 +171,11 @@ func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*Spendab
 				if err != nil {
 					return nil, err
 				}
-				confirmed := txInfo.Height > 0
+				confirmation, err := txInfo.Confirmation(transactions.headers)
+				if err != nil {
+					return nil, err
+				}
+				confirmed := confirmation.Height > 0
 
 				spendable := confirmed
 				if !spendable {
@@ -251,7 +191,7 @@ func (transactions *Transactions) SpendableOutputs() (map[wire.OutPoint]*Spendab
 					}
 					result[outPoint] = &SpendableOutput{
 						TxOut:           txOut,
-						HeaderTimestamp: txInfo.HeaderTimestamp,
+						HeaderTimestamp: confirmation.Timestamp,
 					}
 				}
 			}
@@ -296,7 +236,7 @@ func (transactions *Transactions) removeTxForAddress(
 	// at its recorded height while its inputs remain reserved.
 	proof := txInfo.Inclusion
 	if txInfo.LegacyHeight > 0 || proof != nil && proof.BlockHash != nil && !proof.Failed {
-		return false, dbTx.PutTx(txHash, txInfo.Tx, 0, nil)
+		return false, dbTx.PutTx(txHash, txInfo.Tx, 0)
 	}
 	return true, dbTx.DeleteTx(txHash)
 }
@@ -355,11 +295,11 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 				continue
 			}
 			historyChanged = true
-			tx, headerTimestamp, err := transactions.getTransactionCached(dbTx, txHash, height)
+			tx, err := transactions.getTransactionCached(dbTx, txHash)
 			if err != nil {
 				return err
 			}
-			if err := dbTx.PutTx(txHash, tx, height, headerTimestamp); err != nil {
+			if err := dbTx.PutTx(txHash, tx, height); err != nil {
 				return err
 			}
 			if err := dbTx.AddAddressToTx(txHash, scriptHashHex); err != nil {
@@ -413,29 +353,26 @@ func (transactions *Transactions) UpdateAddressHistory(scriptHashHex blockchain.
 func (transactions *Transactions) getTransactionCached(
 	dbTx DBTxInterface,
 	txHash chainhash.Hash,
-	height int,
-) (*wire.MsgTx, *time.Time, error) {
+) (*wire.MsgTx, error) {
 	txInfo, err := dbTx.TxInfo(txHash)
 	if err != nil {
-		return nil, nil, errp.WithMessage(err, "failed to retrieve transaction info")
+		return nil, errp.WithMessage(err, "failed to retrieve transaction info")
 	}
-
-	headerTimestamp := transactions.getCachedTimestampAtHeight(height, txInfo.HeaderTimestamp)
 
 	tx := txInfo.Tx
 	if tx == nil {
 		tx, err = transactions.blockchain.TransactionGet(txHash)
 		if err != nil {
-			return nil, nil, errp.WithMessage(err, "TransactionGet failed")
+			return nil, errp.WithMessage(err, "TransactionGet failed")
 		}
 	}
 	if err := ensureTxHash(txHash, tx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if _, err := transactions.outputTotal(tx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return tx, headerTimestamp, nil
+	return tx, nil
 }
 
 // Balance computes the confirmed and unconfirmed balance of the account.
@@ -459,7 +396,11 @@ func (transactions *Transactions) Balance() (*accounts.Balance, error) {
 			if err != nil {
 				return nil, err
 			}
-			confirmed := txInfo.Height > 0
+			confirmation, err := txInfo.Confirmation(transactions.headers)
+			if err != nil {
+				return nil, err
+			}
+			confirmed := confirmation.Height > 0
 			availableOutput := confirmed
 			if !availableOutput {
 				allInputsOurs, err := transactions.allInputsOurs(dbTx, txInfo.Tx)
@@ -588,10 +529,11 @@ func (transactions *Transactions) txInfo(
 		}
 
 	}
-	numConfirmations := 0
-	if tip := transactions.headers.TipHeight(); txInfo.Height > 0 && tip > 0 {
-		numConfirmations = tip - txInfo.Height + 1
+	confirmation, err := txInfo.Confirmation(transactions.headers)
+	if err != nil {
+		return nil, err
 	}
+	numConfirmations := confirmation.Count
 
 	const numConfirmationsComplete = 6
 	status := accounts.TxStatusPending
@@ -600,12 +542,13 @@ func (transactions *Transactions) txInfo(
 	}
 	return &accounts.TransactionData{
 		Fee:                      feeP,
-		Timestamp:                txInfo.HeaderTimestamp,
+		Timestamp:                confirmation.Timestamp,
 		TxID:                     txInfo.TxHash.String(),
 		InternalID:               txInfo.TxHash.String(),
 		NumConfirmations:         numConfirmations,
 		NumConfirmationsComplete: numConfirmationsComplete,
-		Height:                   txInfo.Height,
+		Height:                   confirmation.Height,
+		SPVStatus:                confirmation.Status,
 		Status:                   status,
 		Type:                     txType,
 		Amount:                   coin.NewAmountFromInt64(int64(result)),

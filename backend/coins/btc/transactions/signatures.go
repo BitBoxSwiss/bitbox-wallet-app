@@ -127,7 +127,7 @@ func (transactions *Transactions) fetchPrevOutputs(
 		parent := parents[outPoint.Hash]
 		if parent == nil {
 			var err error
-			parent, _, err = transactions.getTransactionCached(dbTx, outPoint.Hash, 0)
+			parent, err = transactions.getTransactionCached(dbTx, outPoint.Hash)
 			if err != nil {
 				return errp.WithMessage(err, "failed to get previous output for signature verification")
 			}

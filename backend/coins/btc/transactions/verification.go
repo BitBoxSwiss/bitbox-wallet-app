@@ -14,6 +14,48 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+// Confirmation is the wallet's effective view of the transaction on the active chain.
+type Confirmation struct {
+	Height, Count int
+	Timestamp     *time.Time
+	Status        accounts.SPVStatus
+}
+
+// Confirmation resolves stored evidence against the current local chain.
+func (info *DBTxInfo) Confirmation(chain headers.Interface) (Confirmation, error) {
+	proof := info.Inclusion
+	result := Confirmation{Height: info.Height, Timestamp: info.HeaderTimestamp}
+	if proof != nil {
+		if proof.BlockHash == nil {
+			if info.ProofHeight() <= 0 {
+				return Confirmation{Status: accounts.SPVUnconfirmed}, nil
+			}
+			return Confirmation{Status: accounts.SPVAwaiting}, nil
+		}
+		result.Height = proof.Height
+	} else if info.Height <= 0 {
+		return result, nil
+	}
+	header, tip, err := chain.VerifiedHeaderByHeight(result.Height)
+	if err != nil {
+		return Confirmation{}, err
+	}
+	if proof != nil {
+		if header == nil || header.BlockHash() != *proof.BlockHash {
+			return Confirmation{Status: accounts.SPVAwaiting}, nil
+		}
+		if proof.Failed {
+			return Confirmation{Status: accounts.SPVFailed}, nil
+		}
+		result.Status = accounts.SPVVerified
+	}
+	if header != nil {
+		result.Count = tip - result.Height + 1
+		result.Timestamp = &header.Timestamp
+	}
+	return result, nil
+}
+
 func (transactions *Transactions) onHeadersEvent(event headers.Event) {
 	if transactions.isClosed() {
 		return
