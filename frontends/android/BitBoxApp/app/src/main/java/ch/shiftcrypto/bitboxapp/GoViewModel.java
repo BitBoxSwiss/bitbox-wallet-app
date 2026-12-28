@@ -14,14 +14,13 @@ import android.os.Handler;
 import androidx.lifecycle.AndroidViewModel;
 import androidx.lifecycle.MutableLiveData;
 
-import java.io.File;
 import java.io.IOException;
 import java.util.Locale;
 
 import mobileserver.GoDeviceInfoInterface;
 import mobileserver.GoEnvironmentInterface;
 import mobileserver.GoReadWriteCloserInterface;
-import mobileserver.Mobileserver;
+import mobileserver.GoWriteCloserInterface;
 
 public class GoViewModel extends AndroidViewModel {
     private class GoDeviceInfo implements GoDeviceInfoInterface {
@@ -144,16 +143,6 @@ public class GoViewModel extends AndroidViewModel {
 
         @Override
         public void systemOpen(String url) throws Exception {
-            if (url.startsWith("/")) {
-                FileSaveHelper helper = fileSaveHelper;
-                if (helper != null) {
-                    if (!helper.promptSave(url, Util.getMimeTypeOrDefault(url))) {
-                        throw new Exception(Mobileserver.ErrUserAbort);
-                    }
-                    return;
-                }
-                throw new Exception("File save helper not available");
-            }
             Util.systemOpenExternal(getApplication(), url);
         }
 
@@ -164,9 +153,12 @@ public class GoViewModel extends AndroidViewModel {
         }
 
         @Override
-        public String getSaveFilename(String fileName) {
-            File folder = getApplication().getApplicationContext().getExternalFilesDir(null);
-            return new File(folder, fileName).getAbsolutePath();
+        public GoWriteCloserInterface createDocument(String fileName) throws IOException {
+            FileSaveHelper helper = fileSaveHelper;
+            if (helper == null) {
+                throw new IOException("File save helper not available");
+            }
+            return helper.createDocument(fileName);
         }
 
         @Override

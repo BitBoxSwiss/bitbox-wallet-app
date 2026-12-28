@@ -174,7 +174,7 @@ func (backend *Backend) exportNotes(writer io.Writer) error {
 // https://github.com/bitcoin/bips/blob/master/bip-0329.mediawiki
 func (backend *Backend) ExportNotes() error {
 	name := fmt.Sprintf("%s-notes.jsonl", time.Now().Format("2006-01-02-at-15-04-05"))
-	return export.Save(backend.environment, name, runtime.GOOS == "android" || runtime.GOOS == "ios", func(w io.Writer) error {
+	return export.Save(backend.environment, name, runtime.GOOS == "ios", func(w io.Writer) error {
 		writer := bufio.NewWriter(w)
 		if err := backend.exportNotes(writer); err != nil {
 			return err
