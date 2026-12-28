@@ -15,6 +15,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/synchronizer"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/export"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/keystore"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/rates"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
@@ -44,13 +45,11 @@ type AccountConfig struct {
 	ConnectKeystore func() (keystore.Keystore, error)
 	RateUpdater     *rates.RateUpdater
 	// Returns the currency selected by the user in app settings.
-	GetMainCurrency func() string
-	GetNotifier     func(signing.Configurations) Notifier
-	GetSaveFilename func(suggestedFilename string) string
+	GetMainCurrency   func() string
+	GetNotifier       func(signing.Configurations) Notifier
+	ExportEnvironment export.Environment
 	// IsInsured resolves mutable insurance metadata from persisted account data.
 	IsInsured func() bool
-	// Opens a file in a default application. The filename is not checked.
-	UnsafeSystemOpen func(filename string) error
 }
 
 // BaseAccount is an account struct with common functionality to all coin accounts.
@@ -69,8 +68,6 @@ type BaseAccount struct {
 
 	// notes handles transaction notes.
 	notes *notes.Notes
-
-	log *logrus.Entry
 }
 
 // NewBaseAccount creates a new Account instance.
@@ -78,7 +75,6 @@ func NewBaseAccount(config *AccountConfig, coin coin.Coin, log *logrus.Entry) *B
 	account := &BaseAccount{
 		config: config,
 		coin:   coin,
-		log:    log,
 	}
 	account.Synchronizer = synchronizer.NewSynchronizer(
 		func() {
@@ -257,8 +253,15 @@ func (account *BaseAccount) TxNote(txID string) string {
 	return account.notes.TxNote(txID)
 }
 
-// ExportCSV implements accounts.Account.
-func (account *BaseAccount) ExportCSV(w io.Writer, transactions []*TransactionData) error {
+// ExportCSV saves the account's transaction history to the selected destination.
+func (account *BaseAccount) ExportCSV(transactions OrderedTransactions) error {
+	name := fmt.Sprintf("%s-%s-export.csv", time.Now().Format("2006-01-02-at-15-04-05"), account.config.Code)
+	return export.Save(account.config.ExportEnvironment, name, true, func(w io.Writer) error {
+		return account.writeCSV(w, transactions)
+	})
+}
+
+func (account *BaseAccount) writeCSV(w io.Writer, transactions OrderedTransactions) error {
 	writer := csv.NewWriter(w)
 	err := writer.Write([]string{
 		"Time",

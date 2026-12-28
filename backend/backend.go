@@ -5,6 +5,7 @@ package backend
 import (
 	"encoding/hex"
 	"fmt"
+	"io"
 	"maps"
 	"math/big"
 	"net/http"
@@ -38,13 +39,13 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/devices/device"
 	deviceevent "github.com/BitBoxSwiss/bitbox-wallet-app/backend/devices/device/event"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/devices/usb"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/export"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/keystore"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/keystore/software"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/lightning"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/rates"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/versioninfo"
-	utilConfig "github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/locker"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
@@ -1538,61 +1539,19 @@ func (backend *Backend) SetKeystoreBackupReminderAllowed(
 	})
 }
 
-// ExportLogs function copy and save log.txt file to help users provide it to support while troubleshooting.
+// ExportLogs saves the current and rotated logs for troubleshooting.
 func (backend *Backend) ExportLogs() error {
 	name := fmt.Sprintf("%s-log.txt", time.Now().Format("2006-01-02-at-15-04-05"))
-	exportsDir, err := utilConfig.ExportsDir()
-	if err != nil {
-		backend.log.WithError(err).Error("error exporting logs")
-		return err
-	}
-	suggestedPath := filepath.Join(exportsDir, name)
-	path := backend.Environment().GetSaveFilename(suggestedPath)
-	if path == "" {
+	err := export.Save(backend.environment, name, true, func(w io.Writer) error {
+		return logging.WriteCombinedLog(w, filepath.Join(backend.arguments.MainDirectoryPath(), "log.txt"))
+	})
+	if errp.Cause(err) == errp.ErrUserAbort {
 		return nil
 	}
-	backend.log.Infof("Export logs to %s.", path)
-
-	exportFile, err := os.OpenFile(
-		path,
-		os.O_WRONLY|os.O_CREATE,
-		utilConfig.PrivateFileMode,
-	)
 	if err != nil {
-		backend.log.WithError(err).Error("error creating new log file")
-		return err
+		backend.log.WithError(err).Error("error exporting logs")
 	}
-	if err := utilConfig.EnsurePrivateFile(path); err != nil {
-		_ = exportFile.Close()
-		backend.log.WithError(err).Error("error restricting log file permissions")
-		return err
-	}
-	if err := exportFile.Truncate(0); err != nil {
-		_ = exportFile.Close()
-		backend.log.WithError(err).Error("error truncating log file")
-		return err
-	}
-	logFilePath := filepath.Join(utilConfig.AppDir(), "log.txt")
-
-	if err := logging.WriteCombinedLog(exportFile, logFilePath); err != nil {
-		backend.log.WithError(err).Error("error copying existing logs to new file")
-		_ = exportFile.Close()
-		return err
-	}
-	if err := exportFile.Close(); err != nil {
-		backend.log.WithError(err).Error("error closing new log file")
-		return err
-	}
-	backend.log.Infof("Exported logs copied to %s.", path)
-
-	if err := backend.Environment().SystemOpen(path); err != nil {
-		if errp.Cause(err) == errp.ErrUserAbort {
-			return nil
-		}
-		backend.log.WithError(err).Error("error opening log file")
-		return err
-	}
-	return nil
+	return err
 }
 
 // Bluetooth returns the backend's bluetooth instance.

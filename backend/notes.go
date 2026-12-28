@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -20,8 +18,8 @@ import (
 	coinpkg "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/eth"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/config"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/export"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/util"
-	utilcfg "github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 )
 
@@ -175,49 +173,14 @@ func (backend *Backend) exportNotes(writer io.Writer) error {
 // We export to a file using an extended version of BIP-329:
 // https://github.com/bitcoin/bips/blob/master/bip-0329.mediawiki
 func (backend *Backend) ExportNotes() error {
-	exportsDir, err := utilcfg.ExportsDir()
-	if err != nil {
-		return err
-	}
 	name := fmt.Sprintf("%s-notes.jsonl", time.Now().Format("2006-01-02-at-15-04-05"))
-	suggestedPath := filepath.Join(exportsDir, name)
-	path := backend.Environment().GetSaveFilename(suggestedPath)
-	if path == "" {
-		return errp.ErrUserAbort
-	}
-	err = func() error {
-		file, err := os.OpenFile(
-			path,
-			os.O_WRONLY|os.O_CREATE,
-			utilcfg.PrivateFileMode,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = file.Close() }()
-		if err := utilcfg.EnsurePrivateFile(path); err != nil {
-			return err
-		}
-		if err := file.Truncate(0); err != nil {
-			return err
-		}
-
-		writer := bufio.NewWriter(file)
+	return export.Save(backend.environment, name, runtime.GOOS == "android" || runtime.GOOS == "ios", func(w io.Writer) error {
+		writer := bufio.NewWriter(w)
 		if err := backend.exportNotes(writer); err != nil {
 			return err
 		}
 		return writer.Flush()
-	}()
-	if err != nil {
-		return err
-	}
-
-	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-		if err := backend.environment.SystemOpen(path); err != nil {
-			return err
-		}
-	}
-	return nil
+	})
 }
 
 // ImportNotesResult contains stats from the notes import.

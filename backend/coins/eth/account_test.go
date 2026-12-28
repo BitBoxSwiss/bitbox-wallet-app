@@ -90,7 +90,6 @@ func newAccountWithOptions(t *testing.T, skipInitialSync bool, enqueueUpdateCh c
 			SkipInitialSync:       skipInitialSync,
 			RateUpdater:           nil,
 			GetNotifier:           func(signing.Configurations) accounts.Notifier { return nil },
-			GetSaveFilename:       func(suggestedFilename string) string { return suggestedFilename },
 			ConnectKeystore: func() (keystore.Keystore, error) {
 				ks := &keystoremock.KeystoreMock{
 					SupportsEIP1559Func: func() bool {

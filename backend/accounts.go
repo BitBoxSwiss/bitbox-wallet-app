@@ -983,7 +983,7 @@ func (backend *Backend) createAndAddAccount(
 		GetNotifier: func(configurations signing.Configurations) accounts.Notifier {
 			return backend.notifier.ForAccount(accountCode)
 		},
-		GetSaveFilename: backend.environment.GetSaveFilename,
+		ExportEnvironment: backend.environment,
 		IsInsured: func() bool {
 			accountsConfig, err := backend.accountsDB.Snapshot()
 			if err != nil {
@@ -994,7 +994,6 @@ func (backend *Backend) createAndAddAccount(
 			return record != nil &&
 				record.InsuranceStatus == string(bitsurance.ActiveStatus)
 		},
-		UnsafeSystemOpen: backend.environment.SystemOpen,
 	}
 
 	// This function is passed as a callback to the BTC account constructor. It is called when the
