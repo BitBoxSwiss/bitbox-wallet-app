@@ -4,6 +4,7 @@ package eth
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"math/big"
 	"os"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,11 +39,26 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func testAccountXprv(t *testing.T) *hdkeychain.ExtendedKey {
+	t.Helper()
+	xprv, err := hdkeychain.NewMaster(make([]byte, 32), &chaincfg.TestNet3Params)
+	require.NoError(t, err)
+	return xprv
+}
+
+// Use geth's curve representation for both CGO and pure Go signing.
+func testAccountPrivateKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := testAccountXprv(t).ECPrivKey()
+	require.NoError(t, err)
+	privateKey, err := crypto.ToECDSA(key.Serialize())
+	require.NoError(t, err)
+	return privateKey
+}
+
 func newAccountWithOptions(t *testing.T, skipInitialSync bool, enqueueUpdateCh chan struct{}) *Account {
 	t.Helper()
 	log := logging.Get().WithGroup("account_test")
-
-	net := &chaincfg.TestNet3Params
 
 	dbFolder := test.TstTempDir("eth-dbfolder")
 	notesFolder := test.TstTempDir("eth-notesfolder")
@@ -52,9 +69,7 @@ func newAccountWithOptions(t *testing.T, skipInitialSync bool, enqueueUpdateCh c
 
 	keypath, err := signing.NewAbsoluteKeypath("m/60'/1'/0'/0")
 	require.NoError(t, err)
-	xpub, err := hdkeychain.NewMaster(make([]byte, 32), net)
-	require.NoError(t, err)
-	xpub, err = xpub.Neuter()
+	xpub, err := testAccountXprv(t).Neuter()
 	require.NoError(t, err)
 
 	signingConfigurations := signing.Configurations{signing.NewEthereumConfiguration(
