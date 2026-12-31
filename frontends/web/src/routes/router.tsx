@@ -13,6 +13,7 @@ import { BTCDirectOTC } from './market/btcdirect-otc';
 import { PocketOTC } from './market/pocket-otc';
 import { Bitrefill } from './market/bitrefill';
 import { Swap } from './market/swap/swap';
+import { Firefish } from './market/firefish';
 import { Info } from './account/info/info';
 import { XPubDetail } from './account/info/xpub-detail';
 import { Receive } from './account/receive/receive';
@@ -142,6 +143,9 @@ export const AppRouter = () => {
         </Route>
         <Route path="/market/pocket/sell/:code/:region">
           <Pocket action="sell"/>
+        </Route>
+        <Route path="/market/firefish/loan/:code">
+          <Firefish action="loan"/>
         </Route>
         <Route path="/market/btcdirect-otc" component={BTCDirectOTC}/>
         <Route path="/market/pocket-otc" component={PocketOTC}/>

@@ -106,6 +106,12 @@ export const MarketTab = ({
           >
             {t('generic.insure')}
           </PillButton>
+          <PillButton
+            active={activeTab === 'loan'}
+            onClick={() => onChangeTab('loan')}
+          >
+            {t('generic.loan')}
+          </PillButton>
         </>
       )}
     </PillButtonGroup>

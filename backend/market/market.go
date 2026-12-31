@@ -60,6 +60,8 @@ const (
 	SwapAction Action = "swap"
 	// OtcAction identifies an OTC market action.
 	OtcAction Action = "otc"
+	// LoanAction identifies an loan/borrow market action.
+	LoanAction Action = "loan"
 )
 
 // ParseAction parses an action string and returns an Action.
@@ -75,6 +77,8 @@ func ParseAction(action string) (Action, error) {
 		return SwapAction, nil
 	case "otc":
 		return OtcAction, nil
+	case "loan":
+		return LoanAction, nil
 	default:
 		return "", errp.New("Invalid Market action")
 	}
