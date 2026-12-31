@@ -15,12 +15,28 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin/mocks"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/rates"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
 	"github.com/btcsuite/btcd/btcutil/v2/hdkeychain"
 	"github.com/stretchr/testify/require"
 )
+
+type exportEnvironment struct {
+	filename string
+	opened   string
+}
+
+func (e *exportEnvironment) GetSaveFilename(string) string {
+	return e.filename
+}
+
+func (e *exportEnvironment) SystemOpen(name string) error {
+	e.opened = name
+	return nil
+}
 
 func TestBaseAccount(t *testing.T) {
 	events := make(chan types.Event, 100)
@@ -49,11 +65,10 @@ func TestBaseAccount(t *testing.T) {
 			signing.NewBitcoinConfiguration(signing.ScriptTypeP2WPKH, []byte{1, 2, 3, 4}, derivationPath, extendedPublicKey),
 			signing.NewBitcoinConfiguration(signing.ScriptTypeP2WPKHP2SH, []byte{1, 2, 3, 4}, derivationPath, extendedPublicKey),
 		},
-		DBFolder:        test.TstTempDir("baseaccount_test_dbfolder"),
-		NotesFolder:     test.TstTempDir("baseaccount_test_notesfolder"),
-		RateUpdater:     nil,
-		GetNotifier:     nil,
-		GetSaveFilename: func(suggestedFilename string) string { return suggestedFilename },
+		DBFolder:    test.TstTempDir("baseaccount_test_dbfolder"),
+		NotesFolder: test.TstTempDir("baseaccount_test_notesfolder"),
+		RateUpdater: nil,
+		GetNotifier: nil,
 	}
 	// The long ID in the filename is the legacy hash of the configurations above (unified and split).
 	// This tests notes migration from v4.27.0 to v4.28.0.
@@ -180,13 +195,38 @@ func TestBaseAccount(t *testing.T) {
 	// Setup export tests
 	export := func(account *BaseAccount, transactions []*TransactionData) string {
 		var result bytes.Buffer
-		require.NoError(t, account.ExportCSV(&result, transactions))
+		require.NoError(t, account.writeCSV(&result, transactions))
 		return result.String()
 	}
 
 	const header = "Time,Type,Amount,Unit,Fee,Fee Unit,Address,Transaction ID,Historical value,Historical value currency,Note\n"
 	fee := coin.NewAmountFromInt64(101)
 	timestamp := time.Date(2020, 2, 30, 16, 44, 20, 0, time.UTC)
+
+	// Path-based exports must restrict an existing file before replacing its contents,
+	// open it only after saving, and leave the file alone on cancellation.
+	t.Run("save transaction history", func(t *testing.T) {
+		filename := path.Join(t.TempDir(), "history.csv")
+		require.NoError(t, os.WriteFile(filename, []byte("existing history"), 0600))
+		require.NoError(t, os.Chmod(filename, 0644))
+		env := &exportEnvironment{filename: filename}
+		cfg.ExportEnvironment = env
+		t.Cleanup(func() { cfg.ExportEnvironment = nil })
+
+		require.NoError(t, account.ExportCSV(nil))
+		require.Equal(t, filename, env.opened)
+		info, err := os.Stat(filename)
+		require.NoError(t, err)
+		require.Equal(t, config.PrivateFileMode, info.Mode().Perm())
+
+		env.filename = ""
+		env.opened = ""
+		require.ErrorIs(t, account.ExportCSV(nil), errp.ErrUserAbort)
+		require.Empty(t, env.opened)
+		contents, err := os.ReadFile(filename)
+		require.NoError(t, err)
+		require.Equal(t, header, string(contents))
+	})
 
 	t.Run("exportCSV with BTC", func(t *testing.T) {
 
@@ -344,7 +384,6 @@ func TestBaseAccount(t *testing.T) {
 			NotesFolder:     test.TstTempDir("baseaccount_test_notesfolder_rates"),
 			RateUpdater:     rateUpdater,
 			GetMainCurrency: func() string { return "USD" },
-			GetSaveFilename: func(suggestedFilename string) string { return suggestedFilename },
 		}, mockCoin, logging.Get().WithGroup("baseaccount_test"))
 		require.NoError(t, account.Initialize("test-account-identifier-rates"))
 

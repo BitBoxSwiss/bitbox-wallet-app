@@ -5,11 +5,8 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math/big"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,7 +22,6 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/paymentrequest"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	backendutil "github.com/BitBoxSwiss/bitbox-wallet-app/backend/util"
-	"github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
@@ -244,62 +240,15 @@ func (handlers *Handlers) postExportTransactions(*http.Request) (interface{}, er
 		Success      bool   `json:"success"`
 		ErrorMessage string `json:"errorMessage"`
 	}
-	name := fmt.Sprintf(
-		"%s-%s-export.csv",
-		time.Now().Format("2006-01-02-at-15-04-05"),
-		handlers.account.Config().Code,
-	)
-	exportsDir, err := config.ExportsDir()
-	if err != nil {
-		handlers.log.WithError(err).Error("error exporting account")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	suggestedPath := filepath.Join(exportsDir, name)
-	path := handlers.account.Config().GetSaveFilename(suggestedPath)
-	if path == "" {
-		return nil, nil
-	}
-	handlers.log.Infof("Export transactions to %s.", path)
-
 	transactions, err := handlers.account.Transactions()
+	if err == nil {
+		err = handlers.account.ExportCSV(transactions)
+	}
 	if err != nil {
-		handlers.log.WithError(err).Error("error getting the transactions")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-
-	file, err := os.OpenFile(
-		path,
-		os.O_WRONLY|os.O_CREATE,
-		config.PrivateFileMode,
-	)
-	if err != nil {
-		handlers.log.WithError(err).Error("error creating file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := config.EnsurePrivateFile(path); err != nil {
-		_ = file.Close()
-		handlers.log.WithError(err).Error("error restricting file permissions")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := file.Truncate(0); err != nil {
-		_ = file.Close()
-		handlers.log.WithError(err).Error("error truncating file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := handlers.account.ExportCSV(file, transactions); err != nil {
-		_ = file.Close()
-		handlers.log.WithError(err).Error("error writing file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := file.Close(); err != nil {
-		handlers.log.WithError(err).Error("error closing file")
-		return result{Success: false, ErrorMessage: err.Error()}, nil
-	}
-	if err := handlers.account.Config().UnsafeSystemOpen(path); err != nil {
 		if errp.Cause(err) == errp.ErrUserAbort {
 			return nil, nil
 		}
-		handlers.log.WithError(err).Error("error opening file")
+		handlers.log.WithError(err).Error("error exporting transactions")
 		return result{Success: false, ErrorMessage: err.Error()}, nil
 	}
 	return result{Success: true}, nil

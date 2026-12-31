@@ -6,9 +6,8 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"io"
 	"math/big"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +17,7 @@ import (
 	accountsTypes "github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/types"
 	coinpkg "github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/eth"
-	utilcfg "github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/export"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 )
 
@@ -188,29 +187,11 @@ func (backend *Backend) ExportBalanceStatement(
 		return errp.WithMessage(err, "failed to create the balance statement PDF")
 	}
 
-	exportsDir, err := utilcfg.ExportsDir()
-	if err != nil {
-		return err
-	}
 	filename := fmt.Sprintf("%s-balance-statement.pdf", time.Now().Format("2006-01-02-at-15-04-05"))
-	suggestedPath := filepath.Join(exportsDir, filename)
-	path := backend.Environment().GetSaveFilename(suggestedPath)
-	if path == "" {
-		return errp.ErrUserAbort
-	}
-	if err := utilcfg.EnsurePrivateFileIfExists(path); err != nil {
-		return errp.WithMessage(err, "failed to restrict the balance statement PDF permissions")
-	}
-	if err := os.WriteFile(path, pdfBytes, utilcfg.PrivateFileMode); err != nil {
-		return errp.WithMessage(err, "failed to write the balance statement PDF")
-	}
-	// Open the generated PDF for immediate feedback to the user.
-	if err := backend.environment.SystemOpen(path); err != nil {
-		// On mobile we expect this to work; on desktop it should also work in normal environments.
-		// Keep this as a hard error so the frontend can surface the issue.
-		return errp.WithMessage(err, "failed to open the balance statement PDF")
-	}
-	return nil
+	return export.Save(backend.environment, filename, true, func(w io.Writer) error {
+		_, err := w.Write(pdfBytes)
+		return errp.Wrap(err, "failed to write the balance statement PDF")
+	})
 }
 
 func balanceAtSnapshotDate(

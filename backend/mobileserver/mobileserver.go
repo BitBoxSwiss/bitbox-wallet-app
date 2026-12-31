@@ -11,7 +11,6 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/bridgecommon"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/devices/usb"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/config"
-	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
 	"github.com/sirupsen/logrus"
 )
@@ -29,8 +28,6 @@ const (
 	AuthResultCancel string = string(backend.AuthResultCancel)
 	// AuthResultMissing exports backend.AuthResultMissing.
 	AuthResultMissing string = string(backend.AuthResultMissing)
-	// ErrUserAbort lets native code return a cancellation through the gomobile error bridge.
-	ErrUserAbort string = string(errp.ErrUserAbort)
 )
 
 func init() {
@@ -67,12 +64,12 @@ type GoDeviceInfoInterface interface {
 // GoEnvironmentInterface adapts backend.Environment to return only one DeviceInfo instead of a
 // slice of them, as a slice of interfaces does not seem to be supported by gomobile yet.
 type GoEnvironmentInterface interface {
+	fileEnvironment
 	NotifyUser(string)
 	DeviceInfo() GoDeviceInfoInterface
 	SystemOpen(string) error
 	UsingMobileData() bool
 	NativeLocale() string
-	GetSaveFilename(string) string
 	SetDarkTheme(bool)
 	DetectDarkTheme() bool
 	Auth()
@@ -83,15 +80,6 @@ type GoEnvironmentInterface interface {
 	DeleteLightningEncryptionKey(string) error
 	BluetoothConnect(string)
 	UserAgentPlatform() string
-}
-
-func systemOpen(environment GoEnvironmentInterface, url string) error {
-	err := environment.SystemOpen(url)
-	// gomobile transfers native exceptions as error messages, losing the Go error type.
-	if err != nil && err.Error() == ErrUserAbort {
-		return errp.ErrUserAbort
-	}
-	return err
 }
 
 // readWriteCloser implements io.ReadWriteCloser, translating from GoReadWriteCloserInterface. All methods
@@ -196,7 +184,7 @@ func Serve(dataDir string, testnet bool, environment GoEnvironmentInterface, goA
 		false,
 		nil,
 		goAPI,
-		&bridgecommon.BackendEnvironment{
+		withFileExports(environment, &bridgecommon.BackendEnvironment{
 			NotifyUserFunc: environment.NotifyUser,
 			DeviceInfosFunc: func() []usb.DeviceInfo {
 				i := environment.DeviceInfo()
@@ -205,13 +193,10 @@ func Serve(dataDir string, testnet bool, environment GoEnvironmentInterface, goA
 				}
 				return []usb.DeviceInfo{deviceInfo{i}}
 			},
-			SystemOpenFunc: func(url string) error {
-				return systemOpen(environment, url)
-			},
+			SystemOpenFunc:                   environment.SystemOpen,
 			UsingMobileDataFunc:              environment.UsingMobileData,
 			NativeLocaleFunc:                 environment.NativeLocale,
 			NumberFormatFunc:                 func() *backend.NumberFormat { return nil },
-			GetSaveFilenameFunc:              environment.GetSaveFilename,
 			SetDarkThemeFunc:                 environment.SetDarkTheme,
 			DetectDarkThemeFunc:              environment.DetectDarkTheme,
 			AuthFunc:                         environment.Auth,
@@ -222,7 +207,7 @@ func Serve(dataDir string, testnet bool, environment GoEnvironmentInterface, goA
 			DeleteLightningEncryptionKeyFunc: environment.DeleteLightningEncryptionKey,
 			BluetoothConnectFunc:             environment.BluetoothConnect,
 			UserAgentPlatformFunc:            environment.UserAgentPlatform,
-		},
+		}),
 	)
 }
 

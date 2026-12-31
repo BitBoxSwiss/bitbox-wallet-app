@@ -4,7 +4,6 @@
 package mocks
 
 import (
-	"io"
 	"sync"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts"
@@ -38,7 +37,7 @@ var _ accounts.Interface = &InterfaceMock{}
 //			ConfigFunc: func() *accounts.AccountConfig {
 //				panic("mock out the Config method")
 //			},
-//			ExportCSVFunc: func(w io.Writer, transactions []*accounts.TransactionData) error {
+//			ExportCSVFunc: func(transactions accounts.OrderedTransactions) error {
 //				panic("mock out the ExportCSV method")
 //			},
 //			FatalErrorFunc: func() bool {
@@ -112,7 +111,7 @@ type InterfaceMock struct {
 	ConfigFunc func() *accounts.AccountConfig
 
 	// ExportCSVFunc mocks the ExportCSV method.
-	ExportCSVFunc func(w io.Writer, transactions []*accounts.TransactionData) error
+	ExportCSVFunc func(transactions accounts.OrderedTransactions) error
 
 	// FatalErrorFunc mocks the FatalError method.
 	FatalErrorFunc func() bool
@@ -181,10 +180,8 @@ type InterfaceMock struct {
 		}
 		// ExportCSV holds details about calls to the ExportCSV method.
 		ExportCSV []struct {
-			// W is the w argument value.
-			W io.Writer
 			// Transactions is the transactions argument value.
-			Transactions []*accounts.TransactionData
+			Transactions accounts.OrderedTransactions
 		}
 		// FatalError holds details about calls to the FatalError method.
 		FatalError []struct {
@@ -409,21 +406,19 @@ func (mock *InterfaceMock) ConfigCalls() []struct {
 }
 
 // ExportCSV calls ExportCSVFunc.
-func (mock *InterfaceMock) ExportCSV(w io.Writer, transactions []*accounts.TransactionData) error {
+func (mock *InterfaceMock) ExportCSV(transactions accounts.OrderedTransactions) error {
 	if mock.ExportCSVFunc == nil {
 		panic("InterfaceMock.ExportCSVFunc: method is nil but Interface.ExportCSV was just called")
 	}
 	callInfo := struct {
-		W            io.Writer
-		Transactions []*accounts.TransactionData
+		Transactions accounts.OrderedTransactions
 	}{
-		W:            w,
 		Transactions: transactions,
 	}
 	mock.lockExportCSV.Lock()
 	mock.calls.ExportCSV = append(mock.calls.ExportCSV, callInfo)
 	mock.lockExportCSV.Unlock()
-	return mock.ExportCSVFunc(w, transactions)
+	return mock.ExportCSVFunc(transactions)
 }
 
 // ExportCSVCalls gets all the calls that were made to ExportCSV.
@@ -431,12 +426,10 @@ func (mock *InterfaceMock) ExportCSV(w io.Writer, transactions []*accounts.Trans
 //
 //	len(mockedInterface.ExportCSVCalls())
 func (mock *InterfaceMock) ExportCSVCalls() []struct {
-	W            io.Writer
-	Transactions []*accounts.TransactionData
+	Transactions accounts.OrderedTransactions
 } {
 	var calls []struct {
-		W            io.Writer
-		Transactions []*accounts.TransactionData
+		Transactions accounts.OrderedTransactions
 	}
 	mock.lockExportCSV.RLock()
 	calls = mock.calls.ExportCSV
