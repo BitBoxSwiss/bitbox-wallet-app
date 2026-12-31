@@ -5,8 +5,6 @@
 package bitbox02
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -15,16 +13,12 @@ import (
 	"hash"
 	"io"
 	"math/big"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -38,17 +32,15 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/eth"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/ltc"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/config"
+	keystorePkg "github.com/BitBoxSwiss/bitbox-wallet-app/backend/keystore"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/paymentrequest"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/logging"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/observable"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/socksproxy"
-	"github.com/BitBoxSwiss/bitbox02-api-go/api/common"
 	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware"
 	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware/messages"
-	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware/mocks"
-	"github.com/BitBoxSwiss/bitbox02-api-go/communication/u2fhid"
 	"github.com/BitBoxSwiss/bitbox02-api-go/util/semver"
 	addresspkg "github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -84,65 +76,6 @@ func mustOutpoint(s string) *wire.OutPoint {
 		panic(err)
 	}
 	return outPoint
-}
-
-func runSimulator(filename string) (func() error, *Device, *bytes.Buffer, error) {
-	//
-	cmd := exec.Command("stdbuf", "-oL", filename)
-
-	// Create pipe before starting process
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, nil, nil, err
-	}
-
-	var stdoutBuf bytes.Buffer
-	scanner := bufio.NewScanner(stdout)
-	go func() {
-		for scanner.Scan() {
-			stdoutBuf.Write(scanner.Bytes())
-			stdoutBuf.WriteByte('\n')
-		}
-	}()
-
-	var conn net.Conn
-	for range 200 {
-		conn, err = net.Dial("tcp", "localhost:15423")
-		if err == nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	const bitboxCMD = 0x80 + 0x40 + 0x01
-
-	communication := u2fhid.NewCommunication(conn, bitboxCMD)
-	match := regexp.MustCompile(`v([0-9]+\.[0-9]+\.[0-9]+)`).FindStringSubmatch(filename)
-	if len(match) != 2 {
-		return nil, nil, nil, errp.New("could not find simulator firmware version")
-	}
-	version, err := semver.NewSemVerFromString(match[1])
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	device := NewDevice("ID", version, common.ProductBitBox02Multi,
-		&mocks.Config{}, communication,
-	)
-	return func() error {
-		if err := conn.Close(); err != nil {
-			return err
-		}
-		if err := cmd.Process.Kill(); err != nil {
-			return err
-		}
-		_, err := cmd.Process.Wait()
-		return err
-	}, device, &stdoutBuf, nil
 }
 
 // Download BitBox simulators based on testdata/simulators.json to testdata/simulators/*.
@@ -254,8 +187,8 @@ func downloadSimulators() ([]string, error) {
 
 var downloadSimulatorsOnce = sync.OnceValues(downloadSimulators)
 
-// Runs tests against a simulator which is not initialized (not paired, not seeded).
-func testSimulators(t *testing.T, run func(*testing.T, *Device, *bytes.Buffer)) {
+// Start a fresh simulator for each firmware version.
+func testSimulators(t *testing.T, run func(*testing.T, *Device, *simulatorLog)) {
 	t.Helper()
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("Skipping simulator tests: not running on linux-amd64")
@@ -273,18 +206,16 @@ func testSimulators(t *testing.T, run func(*testing.T, *Device, *bytes.Buffer)) 
 
 	for _, simulatorFilename := range simulatorFilenames {
 		t.Run(filepath.Base(simulatorFilename), func(t *testing.T) {
-			teardown, device, stdOut, err := runSimulator(simulatorFilename)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, teardown()) }()
+			device, stdOut := runSimulator(t, simulatorFilename)
 			run(t, device, stdOut)
 		})
 	}
 }
 
-// Runs tests against a simulator which is not initialized, but paired (not seeded).
-func testSimulatorsAfterPairing(t *testing.T, run func(*testing.T, *Device, *bytes.Buffer)) {
+// Pair with the simulator before running the test.
+func testSimulatorsAfterPairing(t *testing.T, run func(*testing.T, *Device, *simulatorLog)) {
 	t.Helper()
-	testSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 		paired := make(chan struct{})
 		device.Observe(func(event observable.Event) {
@@ -308,20 +239,22 @@ func testSimulatorsAfterPairing(t *testing.T, run func(*testing.T, *Device, *byt
 	})
 }
 
-// Runs tests againt a simulator that is seeded with this mnemonic: boring mistake dish oyster truth
+// Runs tests against a simulator that is seeded with this mnemonic: boring mistake dish oyster truth
 // pigeon viable emerge sort crash wire portion cannon couple enact box walk height pull today solid
 // off enable tide
-func testInitializedSimulators(t *testing.T, run func(*testing.T, *Device, *bytes.Buffer)) {
+func testInitializedSimulators(t *testing.T, run func(*testing.T, *Device, *simulatorLog)) {
 	t.Helper()
-	testSimulatorsAfterPairing(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testSimulatorsAfterPairing(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
-		require.NoError(t, device.RestoreFromMnemonic())
+		if !stdOut.jsonLines {
+			require.NoError(t, device.RestoreFromMnemonic())
+		}
 		run(t, device, stdOut)
 	})
 }
 
 func TestSimulatorRootFingerprint(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 		fp, err := device.Keystore().RootFingerprint()
 		require.NoError(t, err)
@@ -330,7 +263,7 @@ func TestSimulatorRootFingerprint(t *testing.T) {
 }
 
 func TestSimulatorExtendedPublicKeyBTC(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 		keypath := mustKeypath("m/84'/1'/0'")
 		xpub, err := device.Keystore().ExtendedPublicKey(coinBTC, keypath)
@@ -343,7 +276,7 @@ func TestSimulatorExtendedPublicKeyBTC(t *testing.T) {
 }
 
 func TestSimulatorBTCXPubs(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 		xpubs, err := device.Keystore().BTCXPubs(
 			coinBTC,
@@ -484,7 +417,7 @@ func makeTx(t *testing.T, device *Device, recipient *maketx.OutputInfo) *btc.Pro
 }
 
 func TestSimulatorSignBTCTransactionSendSelfDifferentAccount(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 
 		cfg := makeConfig(t, device, signing.ScriptTypeP2WPKH, mustKeypath("m/84'/0'/1'"))
@@ -501,18 +434,33 @@ func TestSimulatorSignBTCTransactionSendSelfDifferentAccount(t *testing.T) {
 
 		switch {
 		case device.Version().AtLeast(semver.NewSemVer(9, 26, 0)):
-			require.Contains(t, stdOut.String(), "ADDRESS: This BitBox (account #2): bc1q eunl pt8u mlyy v0mp zpe3 uauq lezs h39c twg4 e5")
+			stdOut.requireRecipient(t, "This BitBox (account #2): bc1q eunl pt8u mlyy v0mp zpe3 uauq lezs h39c twg4 e5", "")
 		// Send-to-self message from different accounts is only available on v9.22 and later.
 		case device.Version().AtLeast(semver.NewSemVer(9, 22, 0)):
-			require.Contains(t, stdOut.String(), "ADDRESS: This BitBox (account #2): bc1qeunlpt8umlyyv0mpzpe3uauqlezsh39ctwg4e5")
+			stdOut.requireRecipient(t, "This BitBox (account #2): bc1qeunlpt8umlyyv0mpzpe3uauqlezsh39ctwg4e5", "")
 		case device.Version().AtLeast(semver.NewSemVer(9, 20, 0)):
-			require.Contains(t, stdOut.String(), "ADDRESS: bc1qeunlpt8umlyyv0mpzpe3uauqlezsh39ctwg4e5")
+			stdOut.requireRecipient(t, "bc1qeunlpt8umlyyv0mpzpe3uauqlezsh39ctwg4e5", "")
 		}
 	})
 }
 
+// Reject the final fee after accepting the recipient, then retry on the same device.
+func TestSimulatorSignBTCTransactionCancelled(t *testing.T) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, simulator *simulatorLog) {
+		if !simulator.jsonLines {
+			t.Skip("Simulator v1 confirms all prompts")
+		}
+		pkScript, err := hex.DecodeString("76a91455ae51684c43435da751ac8d2173b2652eb6410588ac")
+		require.NoError(t, err)
+		tx := makeTx(t, device, maketx.NewOutputInfo(pkScript))
+		simulator.rejectNext("total_fee")
+		require.ErrorIs(t, device.Keystore().SignTransaction(tx), keystorePkg.ErrSigningAborted)
+		require.NoError(t, device.Keystore().SignTransaction(tx))
+	})
+}
+
 func TestSimulatorSignBTCTransactionMixedInputs(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 
 		pkScript, err := hex.DecodeString("76a91455ae51684c43435da751ac8d2173b2652eb6410588ac")
@@ -524,20 +472,20 @@ func TestSimulatorSignBTCTransactionMixedInputs(t *testing.T) {
 		require.NoError(t, err)
 
 		if device.Version().AtLeast(semver.NewSemVer(9, 26, 0)) {
-			require.Contains(t, stdOut.String(), "ADDRESS: 18p3 G8gQ 3oKy 4U9E qnWs 7UZs wdqA MhE3 r8")
+			stdOut.requireRecipient(t, "18p3 G8gQ 3oKy 4U9E qnWs 7UZs wdqA MhE3 r8", "")
 		} else if device.Version().AtLeast(semver.NewSemVer(9, 20, 0)) {
-			require.Contains(t, stdOut.String(), "ADDRESS: 18p3G8gQ3oKy4U9EqnWs7UZswdqAMhE3r8")
+			stdOut.requireRecipient(t, "18p3G8gQ3oKy4U9EqnWs7UZswdqAMhE3r8", "")
 		} else {
 			// Before simulator v9.20, address confirmation data was not written to stdout.
 			return
 		}
 		// Change address is not confirmed, it is verified automatically.
-		require.NotContains(t, stdOut.String(), proposedTransaction.TXProposal.ChangeAddress.String())
+		stdOut.requireAddressHidden(t, proposedTransaction.TXProposal.ChangeAddress.String())
 	})
 }
 
 func TestSimulatorSignBTCTransactionSendSelfSameAccount(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 
 		cfg := makeConfig(t, device, signing.ScriptTypeP2TR, mustKeypath("m/86'/0'/0'"))
@@ -554,19 +502,19 @@ func TestSimulatorSignBTCTransactionSendSelfSameAccount(t *testing.T) {
 
 		switch {
 		case device.Version().AtLeast(semver.NewSemVer(9, 26, 0)):
-			require.Contains(t, stdOut.String(), "ADDRESS: This BitBox (same account): bc1p g848 p0rv mj0r 3j06 4prl pw0g ecyz kwlp t7nd zdlm h2mv kyu2 99ps etgx hf")
+			stdOut.requireRecipient(t, "This BitBox (same account): bc1p g848 p0rv mj0r 3j06 4prl pw0g ecyz kwlp t7nd zdlm h2mv kyu2 99ps etgx hf", "")
 		// v9.22 changed the format of the output string.
 		case device.Version().AtLeast(semver.NewSemVer(9, 22, 0)):
-			require.Contains(t, stdOut.String(), "ADDRESS: This BitBox (same account): bc1pg848p0rvmj0r3j064prlpw0gecyzkwlpt7ndzdlmh2mvkyu299psetgxhf")
+			stdOut.requireRecipient(t, "This BitBox (same account): bc1pg848p0rvmj0r3j064prlpw0gecyzkwlpt7ndzdlmh2mvkyu299psetgxhf", "")
 		case device.Version().AtLeast(semver.NewSemVer(9, 20, 0)):
 			// Before simulator v9.20, address confirmation data was not written to stdout.
-			require.Contains(t, stdOut.String(), "ADDRESS: This BitBox02: bc1pg848p0rvmj0r3j064prlpw0gecyzkwlpt7ndzdlmh2mvkyu299psetgxhf")
+			stdOut.requireRecipient(t, "This BitBox02: bc1pg848p0rvmj0r3j064prlpw0gecyzkwlpt7ndzdlmh2mvkyu299psetgxhf", "")
 		}
 	})
 }
 
 func TestSimulatorSignBTCTransactionSilentPayment(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 
 		proposedTransaction := makeTx(t, device,
@@ -597,7 +545,7 @@ func TestSimulatorSignBTCTransactionSilentPayment(t *testing.T) {
 }
 
 func TestSimulatorVerifyAddressBTC(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 
 		type test struct {
@@ -659,7 +607,7 @@ func TestSimulatorVerifyAddressBTC(t *testing.T) {
 		}
 
 		for _, test := range tests {
-			stdOut.Truncate(0)
+			stdOut.reset()
 			require.NoError(t, device.Keystore().VerifyAddressBTC(
 				test.accountConfiguration,
 				test.derivation,
@@ -668,21 +616,13 @@ func TestSimulatorVerifyAddressBTC(t *testing.T) {
 			if device.Version().AtLeast(semver.NewSemVer(9, 26, 0)) {
 				expectedAddress = test.expected926
 			}
-			require.Eventually(t,
-				func() bool {
-					return strings.Contains(
-						stdOut.String(),
-						fmt.Sprintf(
-							"CONFIRM SCREEN START\nTITLE: %s\nBODY: %s\nCONFIRM SCREEN END\n",
-							test.coin.Name(), expectedAddress))
-				},
-				time.Second, 10*time.Millisecond)
+			stdOut.requireConfirm(t, test.coin.Name(), expectedAddress)
 		}
 	})
 }
 
 func TestSimulatorVerifyAddressETH(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 
 		type test struct {
@@ -708,7 +648,7 @@ func TestSimulatorVerifyAddressETH(t *testing.T) {
 		for _, test := range tests {
 			xpub, err := device.Keystore().ExtendedPublicKey(coinETH, test.keypath)
 			require.NoError(t, err)
-			stdOut.Truncate(0)
+			stdOut.reset()
 			expectedAddress := test.expectedAddress
 			if device.Version().AtLeast(semver.NewSemVer(9, 26, 0)) {
 				expectedAddress = test.expected926
@@ -718,15 +658,7 @@ func TestSimulatorVerifyAddressETH(t *testing.T) {
 				[]byte{1, 2, 3, 4}, test.keypath, xpub)
 
 			require.NoError(t, device.Keystore().VerifyAddressETH(addressConfiguration, coinETH))
-			require.Eventually(t,
-				func() bool {
-					return strings.Contains(
-						stdOut.String(),
-						fmt.Sprintf(
-							"CONFIRM SCREEN START\nTITLE: Ethereum\nBODY: %s\nCONFIRM SCREEN END\n",
-							expectedAddress))
-				},
-				time.Second, 10*time.Millisecond)
+			stdOut.requireConfirm(t, "Ethereum", expectedAddress)
 		}
 	})
 }
@@ -784,7 +716,7 @@ func computePaymentRequestSighash(paymentRequest *paymentrequest.Request, slip44
 }
 
 func TestSimulatorSignBTCPaymentRequest(t *testing.T) {
-	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *bytes.Buffer) {
+	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorLog) {
 		t.Helper()
 
 		if !device.Version().AtLeast(semver.NewSemVer(9, 24, 0)) {
@@ -849,18 +781,8 @@ func TestSimulatorSignBTCPaymentRequest(t *testing.T) {
 		_, err = proposedTransaction.FinalizeAndExtract()
 		require.NoError(t, err)
 
-		const expectedMerchantScreen = `CONFIRM TRANSACTION ADDRESS SCREEN START
-AMOUNT: 2.50000000 BTC
-ADDRESS: Test Merchant
-CONFIRM TRANSACTION ADDRESS SCREEN END`
-
-		require.Eventually(t,
-			func() bool {
-				return strings.Contains(
-					stdOut.String(), expectedMerchantScreen) &&
-					!strings.Contains(stdOut.String(), address.String())
-			},
-			time.Second, 10*time.Millisecond)
+		stdOut.requireRecipient(t, "Test Merchant", "2.50000000 BTC")
+		stdOut.requireAddressHidden(t, address.String())
 	})
 }
 

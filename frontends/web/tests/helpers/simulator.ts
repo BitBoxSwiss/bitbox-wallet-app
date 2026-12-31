@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, spawnSync, ChildProcess } from 'child_process';
+import { Socket } from 'net';
+import { createInterface } from 'readline';
 import type { Page } from '@playwright/test';
 import { clickButtonWithText, typeIntoFocusedInput, clickAllAgreements } from './dom';
 import { getLogFilePath } from './fs';
@@ -32,8 +34,7 @@ export function cleanFakeMemoryFiles() {
 
 
 /**
- * Spawns a simulator process and streams its output to the console.
- *
+ * Spawns a simulator and records its output in the test log.
  *
  * @param simulatorPath - Path to the simulator binary or script.
  * @param outputDir - Playwright's per-test output directory.
@@ -44,7 +45,7 @@ export function startSimulator(
   simulatorPath: string,
   outputDir: string,
   useFakeMemory = false
-): ChildProcess {
+): ChildProcess & { rejectNext: (screen?: string) => void } {
   const env = { ...process.env };
   if (useFakeMemory) {
     env.FAKE_MEMORY_FILEPATH = '/tmp/fake_memory';
@@ -53,25 +54,65 @@ export function startSimulator(
   }
 
 
+  const inputPort = 15424;
+  const help = spawnSync(simulatorPath, ['--help'], { encoding: 'utf8', timeout: 5000 });
+  if (help.error) {
+    throw help.error;
+  }
+  const headless = help.stdout?.includes('--input-port');
+  const args = headless ? ['--nogui', '--tickless', '--input-port', String(inputPort)] : [];
   const logPath = getLogFilePath(outputDir, 'simulator.log');
   const outStream = fs.openSync(logPath, 'w');
-
-  const proc = spawn(simulatorPath, {
-    stdio: ['ignore', outStream, outStream],
+  const proc = spawn(simulatorPath, args, {
+    stdio: ['ignore', headless ? 'pipe' : outStream, outStream],
     env,
     detached: true,
   });
+
+  let reject: ((screen: string) => boolean) | undefined;
+  if (proc.stdout) {
+    const input = new Socket();
+    input.on('error', (err) => {
+      console.error('Simulator input error:', err);
+      proc.kill();
+    });
+    proc.once('close', () => input.destroy());
+    const screens = createInterface({ input: proc.stdout });
+    screens.on('line', line => {
+      fs.writeSync(outStream, line + '\n');
+      const { screen, actions = [] } = JSON.parse(line) as { screen: string; actions?: string[] };
+      if (!actions.length) {
+        return;
+      }
+      if (!input.connecting && !input.remoteAddress) {
+        input.connect(inputPort, '127.0.0.1');
+      }
+      if (actions.includes('reject') && reject?.(screen)) {
+        reject = undefined;
+        input.write('{"event":"reject"}\n');
+      } else if (actions.includes('accept')) {
+        input.write('{"event":"accept"}\n');
+      }
+    });
+  }
 
   proc.on('error', (err) => {
     console.error('Simulator process error:', String(err));
   });
 
-  proc.on('exit', (code, signal) => {
+  proc.on('close', (code, signal) => {
     console.log(`Simulator exited: code=${String(code)}, signal=${String(signal)}`);
     fs.closeSync(outStream); // close log file when simulator exits
   });
 
-  return proc;
+  return Object.assign(proc, {
+    rejectNext(target?: string) {
+      if (!headless) {
+        throw new Error('Simulator v1 confirms all prompts');
+      }
+      reject = screen => target === undefined || screen === target;
+    },
+  });
 }
 
 export function stopSimulator(proc?: ChildProcess): Promise<void> {
