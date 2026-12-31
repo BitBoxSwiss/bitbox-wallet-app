@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -839,6 +841,7 @@ func TestLnurlPayDescription(t *testing.T) {
 	require.Nil(t, lnurlPayDescription(`not-json`))
 }
 
+// A standalone LNURL displays the service domain even if its payment request includes an address.
 func TestToLightningLNURLPay(t *testing.T) {
 	t.Parallel()
 
@@ -852,11 +855,145 @@ func TestToLightningLNURLPay(t *testing.T) {
 	})
 
 	require.Equal(t, "lnurl-input", lnurlPay.Input)
-	require.Equal(t, "alice@example.com", *lnurlPay.Address)
+	require.Nil(t, lnurlPay.Address)
 	require.Equal(t, "example.com", lnurlPay.Domain)
 	require.Equal(t, "Tip jar", *lnurlPay.Description)
 	require.Equal(t, uint64(2), lnurlPay.MinAmountSat)
 	require.Equal(t, uint64(9), lnurlPay.MaxAmountSat)
+}
+
+// Ambiguous addresses must never reach Breez or a contact provider, even on a direct quote or send.
+func TestInvalidLightningAddresses(t *testing.T) {
+	lightning := newActivePaymentTestLightning(t, &testPaymentSDK{
+		parseInput: func(input string) (breez_sdk_spark.InputType, error) {
+			t.Errorf("unexpected SDK resolution of %q", input)
+			return nil, errLightningInvalidPaymentInput
+		},
+	})
+	lightning.httpClient.Transport = contactAddressTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected contact lookup")
+		return nil, errors.New("unexpected contact lookup")
+	})
+	amount := uint64(100)
+	for _, address := range []string{
+		"alice@example.com@other.org", "alice@example.com/other.org", "alice@example.com?other.org",
+		"alice@example.com#other.org", "alice@example.com:443", "alice@example.com\\other.org",
+		"alice@https://example.com", "https://alice@example.com", "lnurlp://alice@example.com", "@example.com", "alice@",
+		"lightning:alice@example.com/other.org", "lightning://alice@example.com%3fother.org", "₿alice@exam ple.com",
+		"alice/other@example.com", "alice?other@example.com", "alice#other@example.com", "..@example.com",
+		"alice%2fother@example.com", "alice@example.com%23other.org", "alice%40example.com",
+		"alice@trusted.example" + strings.Repeat("\u00a0", 128) + "@evil.example",
+		"alice@exam ple.com", "al\tice@example.com", "alice@exam\nple.com",
+		"alice@exam\u200bple.com", "al\u202eice@example.com", "alice@exam\u00a0ple.com",
+		"alice@localhost", "alice@.example.com", "alice@example..com", "alice@example.com.",
+		"alice@-example.com", "alice@example-.com", "alice@exam_ple.com", "alice@" + strings.Repeat("x", 64) + ".com",
+		"alïce@example.com", "alice@bücher.example", "alice@\u212aey.example",
+		"$alice@example.com", "$123@cash.app", "$a.b@cash.app",
+		"$" + strings.Repeat("a", 21) + "@cash.app",
+	} {
+		t.Run(address, func(t *testing.T) {
+			_, err := lightning.ParsePaymentInput(address)
+			require.ErrorIs(t, err, errLightningInvalidPaymentInput)
+			_, err = lightning.PreparePayment(preparePaymentRequest{
+				Type: paymentInputTypeLNURLPay, PaymentInput: address, AmountSat: &amount,
+			})
+			require.ErrorIs(t, err, errLightningInvalidPaymentInput)
+			err = lightning.SendPayment(sendPaymentRequest{
+				Type: paymentInputTypeLNURLPay, PaymentInput: address, AmountSat: &amount, IdempotencyKey: "key",
+			})
+			require.ErrorIs(t, err, errLightningInvalidPaymentInput)
+			_, err = lightning.SaveContact(Contact{Address: address})
+			require.ErrorIs(t, err, ErrContactInvalidAddress)
+		})
+	}
+}
+
+// Previously saved invalid addresses remain editable but cannot identify a recipient or be paid.
+func TestInvalidStoredLightningContact(t *testing.T) {
+	lightning := newActivePaymentTestLightning(t, &testPaymentSDK{})
+	contact := Contact{ID: "legacy", Name: "Alice", Address: "alice@example.com/other.org"}
+	require.NoError(t, lightning.contacts.file.WriteJSON([]Contact{contact}))
+	list, err := lightning.contacts.List(contact.Address)
+	require.NoError(t, err)
+	require.Nil(t, list.MatchingContactID)
+	require.Equal(t, []Contact{contact}, list.Contacts)
+	_, err = lightning.ParsePaymentInput(list.Contacts[0].Address)
+	require.ErrorIs(t, err, errLightningInvalidPaymentInput)
+	_, err = lightning.SaveContact(contact)
+	require.ErrorIs(t, err, ErrContactInvalidAddress)
+	contact.Address = "alice@example.com"
+	updated, err := lightning.Contacts().Save(contact)
+	require.NoError(t, err)
+	require.Equal(t, contact, *updated)
+}
+
+// Pass the original spelling to Breez after trimming and unwrapping Lightning URIs.
+// Subsequent lookups use the same address Breez returned for review.
+func TestLightningAddressRecipient(t *testing.T) {
+	for _, test := range []struct {
+		input    string
+		sdkInput string
+		address  string
+	}{
+		{" \tAlice.Smith_1@PAY-1.Example.com\u00a0\n", "Alice.Smith_1@PAY-1.Example.com", "alice.smith_1@pay-1.example.com"},
+		{"lightning:Alice@example.com", "Alice@example.com", "alice@example.com"},
+		{" LIGHTNING://Alice@example.com ", "Alice@example.com", "alice@example.com"},
+		{"₿alice@example.com", "₿alice@example.com", "alice@example.com"},
+		{"$alice", "$alice", "alice@cash.app"},
+		{"$Alice@CASH.APP", "$Alice@CASH.APP", "alice@cash.app"},
+		{"alice@cash.app", "alice@cash.app", "alice@cash.app"},
+	} {
+		t.Run(test.input, func(t *testing.T) {
+			var parsed []string
+			lightning := newActivePaymentTestLightning(t, &testPaymentSDK{
+				parseInput: func(input string) (breez_sdk_spark.InputType, error) {
+					parsed = append(parsed, input)
+					return breez_sdk_spark.InputTypeLightningAddress{Field0: breez_sdk_spark.LightningAddressDetails{
+						Address: test.address,
+					}}, nil
+				},
+			})
+			payment, err := lightning.ParsePaymentInput(test.input)
+			require.NoError(t, err)
+			require.Equal(t, test.address, *payment.LNURLPay.Address)
+			require.Equal(t, test.address, payment.LNURLPay.Input)
+			_, err = lightning.parseLNURLPayRequest(payment.LNURLPay.Input)
+			require.NoError(t, err)
+			require.Equal(t, []string{test.sdkInput, test.address}, parsed)
+		})
+	}
+}
+
+// Leave the SDK's classification intact, including when a name resolves to
+// a payment URI or an LNURL contains an @ in its path or query.
+func TestParsePaymentDestination(t *testing.T) {
+	lnurl := breez_sdk_spark.InputTypeLnurlPay{Field0: testLNURLPayDetails()}
+	for _, test := range []struct {
+		input  string
+		parsed breez_sdk_spark.InputType
+	}{
+		{"lnbc1invoice", breez_sdk_spark.InputTypeBolt11Invoice{}},
+		{"lightning:lnbc1invoice", breez_sdk_spark.InputTypeBolt11Invoice{}},
+		{"alice@example.com", lnurl},
+		{"₿alice@example.com", breez_sdk_spark.InputTypeBip21{}},
+		{"lnurl1request", lnurl},
+		{"lnurlp://example.com/pay?email=alice@example.com", lnurl},
+		{"lnurlp://example.com/pay/@alice", lnurl},
+		{"lightning:lnurlp://example.com/pay/@alice", lnurl},
+		{"bitcoin:bc1qaddress?message=alice%40example.com", breez_sdk_spark.InputTypeBip21{}},
+	} {
+		t.Run(test.input, func(t *testing.T) {
+			lightning := newActivePaymentTestLightning(t, &testPaymentSDK{
+				parseInput: func(input string) (breez_sdk_spark.InputType, error) {
+					require.Equal(t, test.input, input)
+					return test.parsed, nil
+				},
+			})
+			parsed, err := lightning.parsePaymentDestination(test.input)
+			require.NoError(t, err)
+			require.Equal(t, test.parsed, parsed)
+		})
+	}
 }
 
 func TestParseBitcoinPaymentInput(t *testing.T) {

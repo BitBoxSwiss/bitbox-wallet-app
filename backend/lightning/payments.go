@@ -200,7 +200,6 @@ func lnurlPayDescription(metadataStr string) *string {
 func toLightningLNURLPay(inputStr string, payRequest breez_sdk_spark.LnurlPayRequestDetails) lightningLNURLPay {
 	return lightningLNURLPay{
 		Input:        inputStr,
-		Address:      payRequest.Address,
 		Domain:       payRequest.Domain,
 		Description:  lnurlPayDescription(payRequest.MetadataStr),
 		MinAmountSat: msatToSat(payRequest.MinSendable, roundToCeil),
@@ -208,15 +207,46 @@ func toLightningLNURLPay(inputStr string, payRequest breez_sdk_spark.LnurlPayReq
 	}
 }
 
-// ParsePaymentInput validates and classifies a lightning input string.
-func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, error) {
-	if err := lightning.CheckActive(); err != nil {
-		return nil, err
+// An @ in the path or query of a payment URI can be unrelated to the recipient.
+func paymentAddressCandidate(input string) (string, bool) {
+	scheme, value, _ := strings.Cut(input, ":")
+	if strings.EqualFold(scheme, "lightning") {
+		input = strings.TrimPrefix(value, "//")
+		scheme, value, _ = strings.Cut(input, ":")
+	}
+	target := input
+	if strings.EqualFold(scheme, "bitcoin") || strings.EqualFold(scheme, "lnurlp") {
+		target, _, _ = strings.Cut(strings.TrimPrefix(value, "//"), "/")
+		target, _, _ = strings.Cut(target, "?")
+	}
+	return input, strings.Contains(target, "@") || strings.Contains(target, "%40")
+}
+
+// Check addresses before Breez resolves them for review, fee quotes or payment.
+func (lightning *Lightning) parsePaymentDestination(inputStr string) (breez_sdk_spark.InputType, error) {
+	inputStr = strings.TrimSpace(inputStr)
+	if address, isAddress := paymentAddressCandidate(inputStr); isAddress {
+		if _, _, ok := parseLightningAddress(address); !ok {
+			return nil, errLightningInvalidPaymentInput
+		}
+		inputStr = address
 	}
 	input, err := lightning.sdkService.Parse(inputStr)
 	if err != nil {
 		lightning.log.WithError(err).Error("Parse lightning payment input failed")
 		return nil, errLightningInvalidPaymentInput
+	}
+	return input, nil
+}
+
+// ParsePaymentInput validates and classifies a lightning input string.
+func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, error) {
+	if err := lightning.CheckActive(); err != nil {
+		return nil, err
+	}
+	input, err := lightning.parsePaymentDestination(inputStr)
+	if err != nil {
+		return nil, err
 	}
 
 	switch inputType := input.(type) {
@@ -271,7 +301,7 @@ func (lightning *Lightning) ParsePaymentInput(inputStr string) (*paymentInput, e
 
 	case breez_sdk_spark.InputTypeLightningAddress:
 		lightning.log.Debug("Input is Lightning address")
-		lnurlPay := toLightningLNURLPay(inputStr, inputType.Field0.PayRequest)
+		lnurlPay := toLightningLNURLPay(inputType.Field0.Address, inputType.Field0.PayRequest)
 		lnurlPay.Address = &inputType.Field0.Address
 		return &paymentInput{
 			Type:     paymentInputTypeLNURLPay,
@@ -308,7 +338,7 @@ func (lightning *Lightning) validateBIP21RequiredParameters(details breez_sdk_sp
 			// Bip21Details contains the parsed payment methods, but does not retain which method came
 			// from this required parameter. Parse its value again to distinguish supported BOLT11
 			// invoices from unsupported methods such as BOLT12.
-			paymentMethod, err := lightning.sdkService.Parse(value)
+			paymentMethod, err := lightning.parsePaymentDestination(value)
 			_, supported := paymentMethod.(breez_sdk_spark.InputTypeBolt11Invoice)
 			if err == nil && supported {
 				continue
@@ -682,10 +712,9 @@ func lightningPaymentError(err error) error {
 }
 
 func (lightning *Lightning) parseLNURLPayRequest(inputStr string) (*breez_sdk_spark.LnurlPayRequestDetails, error) {
-	input, err := lightning.sdkService.Parse(inputStr)
+	input, err := lightning.parsePaymentDestination(inputStr)
 	if err != nil {
-		lightning.log.WithError(err).Error("Parse LNURL-Pay request failed")
-		return nil, errLightningInvalidPaymentInput
+		return nil, err
 	}
 
 	switch inputType := input.(type) {

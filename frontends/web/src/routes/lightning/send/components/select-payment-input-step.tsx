@@ -11,7 +11,7 @@ import { View, ViewButtons, ViewContent } from '@/components/view/view';
 import { isBitcoinOnly } from '@/utils/coin';
 import { ReceiverAddressInputField } from '@/routes/account/send/components/inputs/receiver-address-input-field';
 import { ScanQR } from '@/routes/account/send/components/inputs/scan-qr';
-import { canReadClipboard } from '@/utils/clipboard';
+import { canReadClipboard, preservePastedLineBreaks } from '@/utils/clipboard';
 import { useContacts } from '../../contacts/use-contacts';
 import styles from './select-payment-input-step.module.css';
 
@@ -214,7 +214,10 @@ export const SelectPaymentInputStep = ({
 
   return (
     <div className={`${styles.inputView || ''} ${inputClosing ? styles.inputViewClosing || '' : ''}`}>
-      <form className={styles.inputForm} onSubmit={handleSubmit}>
+      <form
+        className={styles.inputForm}
+        onSubmit={handleSubmit}
+        onPaste={event => preservePastedLineBreaks(event, setManualValue)}>
         <View withBottomMenu>
           <ViewContent>
             {inputError && (

@@ -12,6 +12,7 @@ import { Message } from '@/components/message/message';
 import { View, ViewButtons, ViewContent } from '@/components/view/view';
 import { useMountedRef } from '@/hooks/mount';
 import { SettingsItem } from '@/routes/settings/components/settingsItem/settingsItem';
+import { preservePastedLineBreaks } from '@/utils/clipboard';
 import styles from './contacts.module.css';
 
 type TProps = {
@@ -37,6 +38,12 @@ export const ContactForm = ({ contact, initialAddress = '', onCancel, onDone, on
   const changed = name !== savedContact?.name || address !== savedContact?.address;
   const busy = saving || deleting;
   const added = saved && !editing;
+
+  const updateAddress = (value: string) => {
+    setAddress(value);
+    setSaved(false);
+    setError(undefined);
+  };
 
   const handleBack = () => {
     if (busy) {
@@ -139,11 +146,8 @@ export const ContactForm = ({ contact, initialAddress = '', onCancel, onDone, on
               value={address}
               disabled={busy || added}
               inputMode="email"
-              onInput={event => {
-                setAddress(event.currentTarget.value);
-                setSaved(false);
-                setError(undefined);
-              }}
+              onInput={event => updateAddress(event.currentTarget.value)}
+              onPaste={event => preservePastedLineBreaks(event, updateAddress)}
             />
             {saved && <p className={styles.saved}><Checked aria-hidden alt="" />{t('lightning.contacts.saved')}</p>}
             {editing && (
