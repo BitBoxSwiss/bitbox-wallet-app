@@ -33,7 +33,43 @@ const (
 )
 
 var lightningAddressUsernameRegexp = regexp.MustCompile(`^[a-z0-9]+$`)
+var cashTagUsernameRegexp = regexp.MustCompile(`^[0-9]*[A-Za-z][A-Za-z0-9]*$`)
+var lightningAccountRegexp = regexp.MustCompile(`^[A-Za-z0-9_+-]+(\.[A-Za-z0-9_+-]+)*$`)
+var lightningHostLabelRegexp = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 var lightningAddressNow = time.Now
+
+// parseLightningAddress accepts only ASCII accounts and DNS names. Check the
+// original spelling before any case conversion can turn Unicode into ASCII.
+func parseLightningAddress(address string) (account, host string, ok bool) {
+	account, host, ok = strings.Cut(address, "@")
+	if !ok || len(host) > 253 {
+		return "", "", false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if !lightningHostLabelRegexp.MatchString(label) {
+			return "", "", false
+		}
+	}
+	// A numeric final label can be interpreted as an IPv4 address or shorthand.
+	last := labels[len(labels)-1]
+	if len(labels) < 2 || (last[0] >= '0' && last[0] <= '9') {
+		return "", "", false
+	}
+
+	// Breez resolves a Cash App cashtag to the account without the leading dollar sign.
+	if name, ok := strings.CutPrefix(account, "$"); ok {
+		if !strings.EqualFold(host, "cash.app") || len(name) > 20 || !cashTagUsernameRegexp.MatchString(name) {
+			return "", "", false
+		}
+		return name, host, true
+	}
+	account = strings.TrimPrefix(account, "₿")
+	if !lightningAccountRegexp.MatchString(account) {
+		return "", "", false
+	}
+	return account, host, true
+}
 
 // AddressAvailability describes whether a Lightning address username can be registered.
 type AddressAvailability struct {

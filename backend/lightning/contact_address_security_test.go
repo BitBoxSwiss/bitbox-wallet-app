@@ -41,15 +41,16 @@ func TestContactAddressLookupBlocksLocalTargets(t *testing.T) {
 	}
 }
 
-// TestSaveContactBlockedLookup saves contacts without a request for local destinations or when SOCKS is enabled.
+// TestSaveContactBlockedLookup rejects numeric hosts before lookup and skips network checks with SOCKS.
 func TestSaveContactBlockedLookup(t *testing.T) {
 	for _, test := range []struct {
 		address string
 		proxy   bool
+		invalid bool
 	}{
-		{address: "nora@127.0.0.1"},
+		{address: "nora@127.0.0.1", invalid: true},
 		{address: "nora@example.com", proxy: true},
-		{address: "nora@127.1", proxy: true},
+		{address: "nora@127.1", proxy: true, invalid: true},
 		{address: "nora@internal.example", proxy: true},
 		{address: "nora@example.onion", proxy: true},
 	} {
@@ -62,8 +63,12 @@ func TestSaveContactBlockedLookup(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
 			})
 			contact, err := lightning.SaveContact(Contact{Address: test.address})
-			require.NoError(t, err)
 			require.False(t, called)
+			if test.invalid {
+				require.ErrorIs(t, err, ErrContactInvalidAddress)
+				return
+			}
+			require.NoError(t, err)
 			list, err := lightning.Contacts().List("")
 			require.NoError(t, err)
 			require.Equal(t, []Contact{*contact}, list.Contacts)

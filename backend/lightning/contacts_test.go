@@ -158,10 +158,56 @@ func TestContactsWithoutActiveWallet(t *testing.T) {
 	require.Equal(t, SDKStatusInactive, lightning.SDKStatus())
 }
 
+// Prefixed and plain addresses identify one contact, including in older files.
+// Changing only the prefix or casing must not trigger another provider lookup.
+func TestPrefixedContactAddresses(t *testing.T) {
+	for _, test := range []struct {
+		prefixed string
+		address  string
+		lookup   string
+	}{
+		{"$Alice@CASH.APP", "Alice@cash.app", "https://cash.app/.well-known/lnurlp/alice"},
+		{"₿Alice@EXAMPLE.COM", "Alice@example.com", "https://example.com/.well-known/lnurlp/alice"},
+	} {
+		t.Run(test.prefixed, func(t *testing.T) {
+			lightning := newTestLightning(t, nil)
+			var lookups []string
+			lightning.httpClient.Transport = contactAddressTransport(func(request *http.Request) (*http.Response, error) {
+				lookups = append(lookups, request.URL.String())
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})
+			contact, err := lightning.SaveContact(Contact{Address: test.prefixed})
+			require.NoError(t, err)
+			require.Equal(t, test.address, contact.Address)
+			list, err := lightning.Contacts().List(test.prefixed)
+			require.NoError(t, err)
+			require.Equal(t, &contact.ID, list.MatchingContactID)
+
+			contact.Address = test.prefixed
+			require.NoError(t, lightning.contacts.file.WriteJSON([]Contact{*contact}))
+			plain := strings.ToLower(test.address)
+			list, err = lightning.Contacts().List(plain)
+			require.NoError(t, err)
+			require.Equal(t, &contact.ID, list.MatchingContactID)
+			_, err = lightning.SaveContact(Contact{Address: plain})
+			require.ErrorIs(t, err, ErrContactDuplicate)
+			contact.Address = plain
+			updated, err := lightning.SaveContact(*contact)
+			require.NoError(t, err)
+			require.Equal(t, plain, updated.Address)
+			require.Equal(t, []string{test.lookup}, lookups)
+		})
+	}
+}
+
 // TestContactAddressValidation rejects malformed addresses and single-label domains while allowing tags.
 func TestContactAddressValidation(t *testing.T) {
 	store := NewContacts(t.TempDir())
-	for _, address := range []string{"", "nora", "t@t", "@example.com", "nora@", "Nora <nora@example.com>", "lightning:nora@example.com", "nora @example.com", "lnbc1invoice", "https://example.com", "nora@example.com\nother@example.com"} {
+	for _, address := range []string{
+		"", "nora", "t@t", "@example.com", "nora@", "Nora <nora@example.com>", "lightning:nora@example.com",
+		"nora @example.com", "lnbc1invoice", "https://example.com", "nora@example.com\nother@example.com",
+		"nora@example.com/path", "nora?tag@example.com",
+	} {
 		t.Run(address, func(t *testing.T) {
 			_, err := store.Save(Contact{Address: address})
 			require.ErrorIs(t, err, ErrContactInvalidAddress)

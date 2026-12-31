@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -127,8 +126,12 @@ func (contacts *Contacts) List(address string) (*ContactList, error) {
 		return strings.Compare(a.Address, b.Address)
 	})
 	result := &ContactList{Contacts: entries}
+	address = normalizeContactAddress(address)
+	if address == "" {
+		return result, nil
+	}
 	for _, contact := range entries {
-		if strings.EqualFold(contact.Address, strings.TrimSpace(address)) {
+		if strings.EqualFold(normalizeContactAddress(contact.Address), address) {
 			result.MatchingContactID = &contact.ID
 			break
 		}
@@ -136,34 +139,14 @@ func (contacts *Contacts) List(address string) (*ContactList, error) {
 	return result, nil
 }
 
-func normalizeContactAddress(address string) (string, error) {
-	address = strings.TrimSpace(address)
-
-	// Validate the address.
-	parsed, err := mail.ParseAddress(address)
-	if err != nil || parsed.Address != address {
-		return "", ErrContactInvalidAddress
+// Normalize stored addresses as well as new input so older contacts with
+// a cashtag or BIP353 prefix match the same account.
+func normalizeContactAddress(address string) string {
+	account, host, ok := parseLightningAddress(strings.TrimSpace(address))
+	if !ok {
+		return ""
 	}
-
-	// Reject special characters and whitespace not allowed in contact addresses.
-	if strings.ContainsAny(address, "<>\"()[]:;,\\") ||
-		strings.ContainsFunc(address, unicode.IsSpace) {
-		return "", ErrContactInvalidAddress
-	}
-
-	// Require exactly one @, a non-empty local part, and a domain containing a dot.
-	parts := strings.Split(address, "@")
-	if len(parts) != 2 {
-		return "", ErrContactInvalidAddress
-	}
-
-	local, domain := parts[0], parts[1]
-	if local == "" || domain == "" || !strings.Contains(domain, ".") {
-		return "", ErrContactInvalidAddress
-	}
-
-	// Normalize the domain while preserving the local part's casing.
-	return local + "@" + strings.ToLower(domain), nil
+	return account + "@" + strings.ToLower(host)
 }
 
 func isPublicContactAddressIP(ip netip.Addr) bool {
@@ -293,11 +276,10 @@ func (contacts *Contacts) Save(contact Contact) (*Contact, error) {
 }
 
 func (contacts *Contacts) save(contact Contact, validateAddress func(string) error) (*Contact, error) {
-	address, err := normalizeContactAddress(contact.Address)
-	if err != nil {
-		return nil, err
+	contact.Address = normalizeContactAddress(contact.Address)
+	if contact.Address == "" {
+		return nil, ErrContactInvalidAddress
 	}
-	contact.Address = address
 	contact.Name = strings.TrimSpace(contact.Name)
 	contacts.mu.Lock()
 	defer contacts.mu.Unlock()
@@ -306,19 +288,22 @@ func (contacts *Contacts) save(contact Contact, validateAddress func(string) err
 		return nil, err
 	}
 	index := -1
+	addressChanged := true
 	for i, entry := range entries {
+		sameAddress := strings.EqualFold(normalizeContactAddress(entry.Address), contact.Address)
 		if contact.ID != "" && entry.ID == contact.ID {
 			index = i
+			addressChanged = !sameAddress
 			continue
 		}
-		if strings.EqualFold(entry.Address, contact.Address) {
+		if sameAddress {
 			return nil, ErrContactDuplicate
 		}
 	}
 	if contact.ID != "" && index == -1 {
 		return nil, ErrContactNotFound
 	}
-	if validateAddress != nil && (index == -1 || entries[index].Address != contact.Address) {
+	if validateAddress != nil && addressChanged {
 		if err := validateAddress(contact.Address); err != nil {
 			return nil, err
 		}
