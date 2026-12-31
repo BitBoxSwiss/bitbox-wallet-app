@@ -10,6 +10,8 @@ apk-debug:
 # Creates signed release .apk and .aab.
 assemble-release:
 	./assemble_release.sh
+	cd BitBoxApp/app/build/outputs/apk/release && cp app-release.apk BitBox-$(APP_VERSION)-android.apk
+	cd BitBoxApp/app/build/outputs/bundle/release && cp app-release.aab BitBox-$(APP_VERSION)-android.aab
 apk-lnalpha:
 	${MAKE} prepare-android
 	cd BitBoxApp && ./gradlew assembleLnalpha

@@ -9,6 +9,8 @@ Wallet application.
 * MacOS: 12+
 * Windows: Windows 10+
 
+In the filenames below, `<APP_VERSION>` is the version from the repository's `APP_VERSION` file.
+
 ## Debian, Ubuntu, and Fedora GNU/Linux with Docker
 
 Install [Docker]
@@ -24,9 +26,9 @@ Within the Docker dev environment, build the QT frontend:
 `make qt-linux`
 
 Build artifacts:
-* `frontends/qt/build/linux/bitbox-4.0.0-1.x86_64.rpm`
-* `frontends/qt/build/linux/bitbox_4.0.0_amd64.deb`
-* `frontends/qt/build/linux/BitBox-x86_64.AppImage`
+* `frontends/qt/build/linux/bitbox-<APP_VERSION>-1.x86_64.rpm`
+* `frontends/qt/build/linux/bitbox_<APP_VERSION>_amd64.deb`
+* `frontends/qt/build/linux/BitBox-<APP_VERSION>-x86_64.AppImage`
 
 ## MacOS
 
@@ -62,13 +64,15 @@ Build artifacts:
 
 Requires Xcode 10+ and macOS 12+.
 
+`make osx-create-dmg` writes `frontends/qt/build/osx/BitBox-<APP_VERSION>-macOS.dmg`.
+
 ```
 $ # Sign with hardened runtime:
 $ codesign -f --deep --strict --timestamp -o runtime --entitlements frontends/qt/resources/MacOS/entitlements.plist -s CODESIGN_IDENTITY frontends/qt/build/osx/BitBox.app
 $ # Create DMG installer
 $ make osx-create-dmg
 $ # Notarize
-$ xcrun notarytool submit --apple-id "APPLE_ID" --team-id "TEAM_ID" --password "PASSWORD" frontends/qt/build/osx/BitBox_Installer.dmg
+$ xcrun notarytool submit --apple-id "APPLE_ID" --team-id "TEAM_ID" --password "PASSWORD" "frontends/qt/build/osx/BitBox-$(cat APP_VERSION)-macOS.dmg"
 $ # Check notarization status
 $ xcrun notarytool info --apple-id "APPLE_ID" --team-id "TEAM_ID" --password "PASSWORD" NOTARIZATION_ID
 ```
@@ -214,10 +218,10 @@ To assemble the signed release .apk and .aab files, run `make android-assemble-r
 
 The keystore file `frontends/android/BitBoxApp/app/bitboxapp.jks` must be present.
 
-Build artifacts:
-* `frontends/android/BitBoxApp/app/build/outputs/apk/release/app-release.apk`
-* `frontends/android/BitBoxApp/app/build/outputs/bundle/release/app-release.aab`
+The build places versioned copies of the signed files alongside Gradle's original outputs.
 
+* `frontends/android/BitBoxApp/app/build/outputs/apk/release/BitBox-<APP_VERSION>-android.apk`
+* `frontends/android/BitBoxApp/app/build/outputs/bundle/release/BitBox-<APP_VERSION>-android.aab`
 
 ### Deploy troubleshooting
 If the apk install goes wrong, here are some Android configuration that could help:
