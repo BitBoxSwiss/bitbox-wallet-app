@@ -5,6 +5,7 @@ package backend
 import (
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math/big"
 	"net/http"
@@ -1297,6 +1298,44 @@ func (backend *Backend) Environment() Environment {
 	return backend.environment
 }
 
+// Keep the cache directory itself so it retains the backup exclusion set by iOS.
+func removeCacheContents(dir string) error {
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		// Remove a symlink itself without clearing its target.
+		return os.Remove(dir)
+	}
+
+	// Pin the directory for all removals and check it did not change since Lstat.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	opened, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, opened) {
+		return errp.New("cache directory changed while opening it")
+	}
+
+	// Like os.RemoveAll, remove as much as possible and return the first error.
+	entries, firstErr := fs.ReadDir(root.FS(), ".")
+	for _, entry := range entries {
+		if err := root.RemoveAll(entry.Name()); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // ClearCache clears the backend cache directory and reinitializes cache-backed state.
 // User data such as configs, account names, wallets and notes is preserved.
 func (backend *Backend) ClearCache() error {
@@ -1320,12 +1359,12 @@ func (backend *Backend) ClearCache() error {
 		errors = append(errors, err.Error())
 	}
 	cacheDir := backend.arguments.CacheDirectoryPath()
-	if err := os.RemoveAll(cacheDir); err != nil {
-		backend.log.WithError(err).Error("could not remove cache directory")
+	if err := removeCacheContents(cacheDir); err != nil {
+		backend.log.WithError(err).Error("could not clear cache directory")
 		errors = append(errors, err.Error())
 	}
-	if err := os.MkdirAll(cacheDir, 0700); err != nil {
-		backend.log.WithError(err).Error("could not recreate cache directory")
+	if err := utilConfig.EnsurePrivateDir(cacheDir); err != nil {
+		backend.log.WithError(err).Error("could not prepare cache directory")
 		errors = append(errors, err.Error())
 	}
 

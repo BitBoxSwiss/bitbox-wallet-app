@@ -461,6 +461,8 @@ func TestDevicesRegisteredReturnsSnapshot(t *testing.T) {
 	require.Contains(t, b.DevicesRegistered(), "device-id")
 }
 
+// Clearing the cache removes files and subdirectories while preserving user data and
+// the cache directory itself, which carries the iOS backup exclusion.
 func TestClearCachePreservesUserData(t *testing.T) {
 	b := newBackend(t, false, false)
 	defer b.Close()
@@ -468,8 +470,15 @@ func TestClearCachePreservesUserData(t *testing.T) {
 	oldBTCCoin, err := b.Coin(coinpkg.CodeBTC)
 	require.NoError(t, err)
 
-	cacheFile := filepath.Join(b.arguments.CacheDirectoryPath(), "dummy-cache-file")
+	// Keep the directory open so its inode cannot be reused if it is deleted.
+	cacheDir, err := os.Open(b.arguments.CacheDirectoryPath())
+	require.NoError(t, err)
+	defer cacheDir.Close()
+	cacheFile := filepath.Join(cacheDir.Name(), "dummy-cache-file")
 	require.NoError(t, os.WriteFile(cacheFile, []byte("cache"), 0600))
+	subdir := filepath.Join(cacheDir.Name(), "dummy-subdir")
+	require.NoError(t, os.Mkdir(subdir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(subdir, "nested"), []byte("cache"), 0600))
 
 	lightningFile := filepath.Join(b.arguments.LightningDirectoryPath(), "dummy-breez-database")
 	require.NoError(t, os.WriteFile(lightningFile, []byte("lightning"), 0600))
@@ -492,7 +501,13 @@ func TestClearCachePreservesUserData(t *testing.T) {
 	require.Same(t, b.ratesUpdater, lightningRatesUpdater)
 	require.Same(t, newBTCCoin, lightningBTCCoin)
 	require.NoFileExists(t, cacheFile)
-	require.DirExists(t, filepath.Join(b.arguments.CacheDirectoryPath(), "exchangerates"))
+	require.NoDirExists(t, subdir)
+	original, err := cacheDir.Stat()
+	require.NoError(t, err)
+	current, err := os.Stat(cacheDir.Name())
+	require.NoError(t, err)
+	require.True(t, os.SameFile(original, current), "clearing the cache replaced the directory")
+	require.DirExists(t, filepath.Join(cacheDir.Name(), "exchangerates"))
 	require.FileExists(t, lightningFile)
 	require.FileExists(t, noteFile)
 	require.FileExists(t, b.arguments.AppConfigFilename())
@@ -501,6 +516,27 @@ func TestClearCachePreservesUserData(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []lightning.Contact{*contact}, contacts.Contacts)
 	require.Equal(t, &contact.ID, contacts.MatchingContactID)
+}
+
+// A symlink at the cache path or inside the cache must be removed without touching its target.
+func TestRemoveCacheContentsSymlinks(t *testing.T) {
+	target := t.TempDir()
+	file := filepath.Join(target, "keep")
+	require.NoError(t, os.WriteFile(file, []byte("keep"), 0600))
+
+	dir := t.TempDir()
+	link := filepath.Join(dir, "cache")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, removeCacheContents(link))
+	require.NoDirExists(t, link)
+	require.FileExists(t, file)
+
+	require.NoError(t, os.Symlink(target, link))
+	require.NoError(t, removeCacheContents(dir))
+	require.NoDirExists(t, link)
+	require.FileExists(t, file)
 }
 
 func TestLightningContactsPreservedAcrossWallets(t *testing.T) {
