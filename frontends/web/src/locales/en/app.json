@@ -2478,6 +2478,7 @@
       "up-to-date": "Your app is up to date",
       "version": "App Version"
     },
+    "manage": "Manage",
     "more": "More",
     "notes": {
       "export": {
@@ -2496,7 +2497,8 @@
         "transactionNotes_other": "Imported {{count}} transaction notes.",
         "transactionNotes_zero": "Imported 0 transaction notes."
       },
-      "title": "Manage notes"
+      "title": "Manage notes",
+      "unavailable": "Connect a wallet to manage notes."
     },
     "other": "Other",
     "restart": "Please re-start the BitBoxApp for the changes to take effect.",

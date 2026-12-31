@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   filterSettingsSearchItems,
   getSettingsSearchItems,
+  groupSearchResultsByPage,
 } from './settings-search';
 
 const isLightningFeatureAvailableMock = vi.hoisted(() => vi.fn(() => true));
@@ -50,6 +51,15 @@ const getItems = (
 describe('settings search', () => {
   beforeEach(() => {
     isLightningFeatureAvailableMock.mockReturnValue(true);
+  });
+
+  // Notes and the existing PDF action must search into their own Manage destinations.
+  it('groups moved actions separately from app preferences', () => {
+    const groups = groupSearchResultsByPage(getItems(false, true));
+    expect(groups.notes.map(item => item.id)).toEqual(['export-notes', 'import-notes']);
+    expect(groups['balance-statement'].map(item => item.id)).toEqual(['export-balance-statement']);
+    expect(groups.general.map(item => item.id)).not.toContain('export-notes');
+    expect(groups.general.map(item => item.id)).not.toContain('export-balance-statement');
   });
 
   // Search targets the first device and includes its language setting before device info is loaded.

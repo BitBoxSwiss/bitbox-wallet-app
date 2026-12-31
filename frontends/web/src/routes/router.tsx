@@ -31,6 +31,8 @@ import { Bip85 } from './device/bitbox02/bip85';
 import { Account } from './account/account';
 import { ReceiveAccountsSelector } from './accounts/select-receive';
 import { General } from './settings/general';
+import { ManageNotes } from './settings/manage-notes';
+import { BalanceStatement } from './settings/balance-statement';
 import { MobileSettings } from './settings/mobile-settings';
 import { About } from './settings/about';
 import { AdvancedSettings } from './settings/advanced-settings';
@@ -177,14 +179,16 @@ export const AppRouter = () => {
         <Route path="/settings/more">
           <Navigate replace to="/settings"/>
         </Route>
-        <Route path="/settings/general" component={General}/>
+        <Route path="/settings/general"><General /></Route>
+        <Route path="/settings/manage-notes" component={ManageNotes}/>
+        <Route path="/settings/balance-statement" component={BalanceStatement}/>
         <Route path="/settings/about" component={About}/>
         <Route path="/settings/device-settings/:deviceID" component={DeviceSettingsWithKey}/>
         <Route path="/settings/no-device-connected">
           <NoDeviceConnected key="no-device-connected"/>
         </Route>
         <Route path="/settings/no-accounts">
-          <NoDeviceConnected key="no-accounts"/>
+          <NoDeviceConnected key="no-accounts" accounts/>
         </Route>
         <Route path="/settings/device-settings/passphrase/:deviceID" component={Passphrase}/>
         <Route path="/settings/device-settings/recovery-words/:deviceID" component={RecoveryWords}/>

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useTranslation } from 'react-i18next';
-import { Main, Header, GuideWrapper, GuidedContent } from '@/components/layout';
+import { Main, GuideWrapper, GuidedContent } from '@/components/layout';
 import { View, ViewContent } from '@/components/view/view';
 import { WithSettingsTabs } from './components/tabs';
+import { ManageHeader } from './components/manage-header';
 import { AppVersion } from './components/about/app-version-setting';
 import { Guide } from '@/components/guide/guide';
 import { Entry } from '@/components/guide/entry';
@@ -18,13 +19,7 @@ export const About = () => {
     <GuideWrapper>
       <GuidedContent>
         <Main>
-          <Header
-            variant="navigation"
-            desktopTitle={t('sidebar.settings')}
-            hideSidebarToggler
-            mobileBackButton
-            title={t('settings.about')}
-          />
+          <ManageHeader title={t('settings.about')} />
           <View fullscreen={false}>
             <ViewContent>
               <WithSettingsTabs hideMobileMenu>

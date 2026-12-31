@@ -5,9 +5,9 @@ import {
   AccountsIconBlue,
   AccountsIconDark,
   AccountsIconLight,
-  CogBlue,
-  CogDark,
-  CogLight,
+  MoreBlue,
+  MoreDark,
+  MoreLight,
   LightningIconBlue,
   LightningIconDark,
   LightningIconLight,
@@ -29,7 +29,7 @@ const icons: Record<TBottomNavItem, Record<TVariant, TIcon>> = {
   lightning: { active: LightningIconBlue, dark: LightningIconDark, light: LightningIconLight },
   market: { active: MarketplaceIconBlue, dark: MarketplaceIconDark, light: MarketplaceIconLight },
   portfolio: { active: PortfolioIconBlue, dark: PortfolioIconDark, light: PortfolioIconLight },
-  settings: { active: CogBlue, dark: CogDark, light: CogLight },
+  settings: { active: MoreBlue, dark: MoreDark, light: MoreLight },
 };
 
 type TProps = {

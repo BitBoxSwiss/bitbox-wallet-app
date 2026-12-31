@@ -13,7 +13,7 @@ import { getVersion } from '@/api/bitbox02';
 import { useAppState } from '@/contexts/app-state-context';
 import { debug } from '@/utils/env';
 import { AppLogoInverted, Logo } from '@/components/icon/logo';
-import { CloseXWhite, CogLight, Coins, Device, Eject, Linechart, RedDot } from '@/components/icon';
+import { CloseXWhite, MoreLight, Coins, Device, Eject, Linechart, RedDot } from '@/components/icon';
 import { getAccountsByKeystore } from '@/routes/account/utils';
 import { SkipForTesting } from '@/routes/device/components/skipfortesting';
 import { AppContext } from '@/contexts/AppContext';
@@ -207,13 +207,13 @@ const Sidebar = ({
           <NavLink
             className={({ isActive }) => isActive ? (style.sidebarActive || '') : ''}
             to={'/settings'}
-            title={t('sidebar.settings')}
+            title={t('settings.manage')}
             onClick={handleSidebarItemClick}>
             <div className={style.single}>
-              <CogLight alt={t('sidebar.settings')} />
+              <MoreLight alt="" />
             </div>
             <span className={style.sidebarLabel}>
-              {t('sidebar.settings')}
+              {t('settings.manage')}
               {canUpgrade && (
                 <RedDot className={style.canUpgradeDot} width={8} height={8} />
               )}

@@ -53,7 +53,7 @@ test('Send BTC', async ({ page, host, frontendPort, servewalletPort, browserName
 
   await test.step('Add second RBTC account', async () => {
     await page.goto('/#/account-summary');
-    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('link', { name: 'Manage', exact: true }).click();
     await page.getByRole('link', { name: 'Manage Accounts' }).click();
     await page.waitForURL('**/settings/manage-accounts');
     const addAccountButton = page.getByRole('button', { name: 'Add account' });

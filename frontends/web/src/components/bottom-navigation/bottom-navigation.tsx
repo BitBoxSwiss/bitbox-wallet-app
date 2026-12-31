@@ -45,7 +45,7 @@ export const BottomNavigation = ({
   const lightningLabel = 'Lightning';
   const marketLabel = t('generic.buySell');
   const navItems = getBottomNavItems({ hasLightningAccount, showAccounts });
-  const settingsLabel = t('sidebar.settings');
+  const settingsLabel = t('settings.manage');
 
   const bottomNavKey = getBottomNavKey(pathname);
   const menuItems: Record<TBottomNavItem, { label: string; to: string }> = {
