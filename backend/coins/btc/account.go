@@ -99,6 +99,7 @@ type Account struct {
 	syncedAddressesCount uint32
 
 	transactions transactions.Interface
+	broadcasts   *transactions.BroadcastsAtStartup
 
 	// if not nil, SendTx() will sign and send this transaction. Set by TxProposal().
 	activeTxProposal     *maketx.TxProposal
@@ -317,6 +318,10 @@ func (account *Account) Initialize() error {
 		return err
 	}
 	account.db = db
+	account.broadcasts, err = transactions.LoadBroadcasts(db)
+	if err != nil {
+		return err
+	}
 	account.log.Debugf("Opened the database '%s' to persist the transactions.", dbName)
 
 	onConnectionStatusChanged := func(err error) {
@@ -338,7 +343,13 @@ func (account *Account) Initialize() error {
 	account.SetOffline(account.coin.Blockchain().ConnectionError())
 	theHeaders := account.coin.Headers()
 	account.transactions = transactions.NewTransactions(
-		account.coin.Net(), account.db, theHeaders, account.Synchronizer,
+		account.coin.Net(), account.db, theHeaders, func() {
+			if account.Synced() {
+				account.Notify(observable.Event{Subject: string(accountsTypes.EventSyncDone), Action: action.Replace})
+			} else {
+				account.Notify(observable.Event{Subject: string(accountsTypes.EventSPVStatusChanged), Action: action.Reload})
+			}
+		},
 		account.coin.Blockchain(), account.notifier, account.log)
 
 	for _, signingConfiguration := range signingConfigurations {
@@ -612,7 +623,11 @@ func (account *Account) Balance() (*accounts.Balance, error) {
 	return balance, nil
 }
 
-func (account *Account) incAndEmitSyncCounter() {
+func (account *Account) addressSynced(address *addresses.AccountAddress) {
+	if err := account.broadcasts.AddressSynced(account.db, address.PubkeyScriptHashHex()); err != nil {
+		account.reportFatalSyncError(err, "reconciling broadcast transactions")
+		return
+	}
 	if !account.Synced() {
 		synced := atomic.AddUint32(&account.syncedAddressesCount, 1)
 		account.Notify(observable.Event{
@@ -668,7 +683,7 @@ func (account *Account) onAddressStatus(address *addresses.AccountAddress, statu
 		return
 	}
 	if status == addressHistory.Status() {
-		account.incAndEmitSyncCounter()
+		account.addressSynced(address)
 		// Address didn't change.  Note: there is a potential race condition where to concurrent
 		// onAddressStatus calls with the same `status` can pass this check and continue below, but
 		// that only leads to too much work (downloading the history again), not an invalid state.
@@ -677,7 +692,6 @@ func (account *Account) onAddressStatus(address *addresses.AccountAddress, statu
 
 	account.log.Debug("Address status changed, fetching history.")
 
-	defer account.Synchronizer.IncRequestsCounter()()
 	history, err := account.coin.Blockchain().ScriptHashGetHistory(address.PubkeyScriptHashHex())
 	if err != nil {
 		// We are not closing client.blockchain here, as it is reused per coin with
@@ -695,7 +709,7 @@ func (account *Account) onAddressStatus(address *addresses.AccountAddress, statu
 		account.reportFatalSyncError(err, "UpdateAddressHistory failed")
 		return
 	}
-	account.incAndEmitSyncCounter()
+	account.addressSynced(address)
 	account.ensureAddresses()
 }
 
@@ -732,7 +746,13 @@ func (account *Account) subscribeAddress(address *addresses.AccountAddress) {
 		account.Synchronizer.IncRequestsCounter,
 		address.PubkeyScriptHashHex(),
 		func(status string) {
-			go account.onAddressStatus(address, status)
+			// Keep initial sync open until this subscription's history has
+			// been applied, even if the server restores a missing payment.
+			done := account.Synchronizer.IncRequestsCounter()
+			go func() {
+				defer done()
+				account.onAddressStatus(address, status)
+			}()
 		},
 	)
 }
@@ -823,6 +843,17 @@ func (account *Account) lookupAddressByID(
 	return nil, ""
 }
 
+// HasSPVFailures reports rejected proofs and missing, fully confirmed transactions.
+func (account *Account) HasSPVFailures() (bool, error) {
+	defer account.initializedLock.RLock()()
+	if !account.initialized || account.closed {
+		return false, nil
+	}
+	return transactions.DBView(account.db, func(db transactions.DBTxInterface) (bool, error) {
+		return transactions.HasSPVFailures(db, account.coin.Headers(), account.Synced())
+	})
+}
+
 // GetUsedAddresses returns all used wallet addresses from confirmed transaction history.
 // Returns addresses sorted by most recently used first.
 func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
@@ -853,11 +884,22 @@ func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
 			if err != nil {
 				return struct{}{}, err
 			}
-			if txInfo == nil || txInfo.Height <= 0 || txInfo.Tx == nil {
+			if txInfo.Tx == nil {
+				continue
+			}
+			confirmation, err := txInfo.Confirmation(account.coin.Headers())
+			if err != nil {
+				return struct{}{}, err
+			}
+			if confirmation.Height <= 0 {
 				continue
 			}
 
-			for scriptHashHex := range txInfo.Addresses {
+			scripts, err := txInfo.AddressScripts(dbTx)
+			if err != nil {
+				return struct{}{}, err
+			}
+			for scriptHashHex := range scripts {
 				addressID := addresses.AddressID(scriptHashHex)
 				addr, addressType := account.lookupAddressByID(addressID)
 				if addr == nil {
@@ -875,13 +917,13 @@ func (account *Account) GetUsedAddresses() ([]UsedAddress, error) {
 				}
 				info := usedAddressesByID[addressID]
 
-				if txInfo.HeaderTimestamp != nil &&
-					(info.addr.LastUsed == nil || txInfo.HeaderTimestamp.After(*info.addr.LastUsed)) {
-					copyTimestamp := *txInfo.HeaderTimestamp
+				if confirmation.Timestamp != nil &&
+					(info.addr.LastUsed == nil || confirmation.Timestamp.After(*info.addr.LastUsed)) {
+					copyTimestamp := *confirmation.Timestamp
 					info.addr.LastUsed = &copyTimestamp
 				}
-				if txInfo.Height > info.lastUsedHeight {
-					info.lastUsedHeight = txInfo.Height
+				if confirmation.Height > info.lastUsedHeight {
+					info.lastUsedHeight = confirmation.Height
 				}
 			}
 		}
@@ -1023,22 +1065,12 @@ type SpendableOutput struct {
 	IsChange bool
 }
 
-func (account *Account) makeSpendableOutputs(
-	utxos map[wire.OutPoint]*transactions.SpendableOutput,
-) []*SpendableOutput {
-	result := make([]*SpendableOutput, 0, len(utxos))
-	for outPoint, txOut := range utxos {
-		addressID := addresses.NewAddressID(txOut.TxOut.PkScript)
-		result = append(
-			result,
-			&SpendableOutput{
-				OutPoint:        outPoint,
-				SpendableOutput: txOut,
-				Address:         account.AddressByID(addressID),
-				IsChange:        account.IsChange(addressID),
-			})
+func (account *Account) spendableOutputAddress(output *transactions.SpendableOutput) (*addresses.AccountAddress, error) {
+	address := account.AddressByID(output.ScriptHashHex())
+	if address == nil {
+		return nil, errp.New("could not find wallet address for spendable output")
 	}
-	return sortByAddresses(result)
+	return address, nil
 }
 
 // SpendableOutputs returns the utxo set, sorted by the value descending.
@@ -1050,7 +1082,22 @@ func (account *Account) SpendableOutputs() ([]*SpendableOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	return account.makeSpendableOutputs(utxos), nil
+	result := make([]*SpendableOutput, 0, len(utxos))
+	for outPoint, txOut := range utxos {
+		address, err := account.spendableOutputAddress(txOut)
+		if err != nil {
+			return nil, err
+		}
+		result = append(
+			result,
+			&SpendableOutput{
+				OutPoint:        outPoint,
+				SpendableOutput: txOut,
+				Address:         address,
+				IsChange:        address.Derivation.Change,
+			})
+	}
+	return sortByAddresses(result), nil
 }
 
 // ReusedAddressesForOutputs returns the subset of the provided outputs whose addresses are reused

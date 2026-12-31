@@ -4,6 +4,7 @@ package electrum
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -145,7 +146,7 @@ func NewElectrumConnection(serverInfos []*config.ServerInfo, log *logrus.Entry, 
 			Connect: func() (*client, error) {
 				log := log.WithField("server", serverInfo.String())
 				log.Info("Trying to connect to backend")
-				c, err := electrum.Connect(&electrum.Options{
+				opts := &electrum.Options{
 					SoftwareVersion: softwareVersion,
 					// Slightly less than PingInterval according to the `electrum.Options` docs - a
 					// ping is a method call by itself.
@@ -154,7 +155,8 @@ func NewElectrumConnection(serverInfos []*config.ServerInfo, log *logrus.Entry, 
 					Dial: func() (net.Conn, error) {
 						return establishConnection(serverInfo, dialer)
 					},
-				})
+				}
+				c, err := electrum.Connect(opts)
 				if err != nil {
 					log.WithError(err).Error("Failover: backend is down")
 					return nil, err
@@ -162,7 +164,8 @@ func NewElectrumConnection(serverInfos []*config.ServerInfo, log *logrus.Entry, 
 				log.
 					WithField("server-version", c.ServerVersion().String()).
 					Infof("Successfully connected to backend %s", serverInfo.Server)
-				return &client{client: c}, nil
+				ctx, cancel := context.WithCancel(context.Background())
+				return &client{client: c, opts: opts, ctx: ctx, cancel: cancel}, nil
 			},
 		})
 	}

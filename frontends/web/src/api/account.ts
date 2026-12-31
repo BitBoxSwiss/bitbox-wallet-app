@@ -289,6 +289,7 @@ export type TTransactionStatus = 'complete' | 'pending' | 'failed';
 export type TTransactionType = 'send' | 'receive' | 'send_to_self';
 
 export type TTransaction = {
+  verificationFailed?: boolean;
   addresses: string[];
   amount: TAmountWithConversions;
   amountAtTime: TAmountWithConversions;
@@ -334,11 +335,9 @@ export const getTransaction = (code: TAccountCode, id: TTransaction['internalID'
   return apiGet(`account/${code}/transaction?id=${id}`);
 };
 
-type TExport = {
-  success: boolean;
-  path: string;
-  errorMessage: string;
-};
+type TExport =
+  | { success: true }
+  | { success: false; errorCode?: 'syncInProgress' | 'transactionVerificationIncomplete'; errorMessage: string };
 
 export const exportAccount = (code: TAccountCode): Promise<TExport | null> => {
   return apiPost(`account/${code}/export`);

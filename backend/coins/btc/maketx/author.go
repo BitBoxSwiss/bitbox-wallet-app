@@ -6,26 +6,29 @@
 package maketx
 
 import (
+	"math"
+
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/sirupsen/logrus"
 )
 
 // feeForSerializeSize calculates the required fee for a transaction of some
 // arbitrary size given a mempool's relay fee policy.
-func feeForSerializeSize(relayFeePerKb btcutil.Amount, txSerializeSize int, log *logrus.Entry) btcutil.Amount {
+func feeForSerializeSize(relayFeePerKb btcutil.Amount, txSerializeSize int, log *logrus.Entry) (btcutil.Amount, error) {
+	if txSerializeSize <= 0 || relayFeePerKb < 0 || relayFeePerKb > math.MaxInt64/btcutil.Amount(txSerializeSize) {
+		return 0, errp.New("invalid fee rate or transaction size")
+	}
 	fee := relayFeePerKb * btcutil.Amount(txSerializeSize) / 1000
 
 	if fee == 0 && relayFeePerKb > 0 {
 		fee = relayFeePerKb
 	}
 
-	if fee < 0 || fee > btcutil.MaxSatoshi {
-		fee = btcutil.MaxSatoshi
-	}
 	log.WithFields(logrus.Fields{"relayFeePerKb": relayFeePerKb, "txSerializeSize": txSerializeSize, "fee": fee}).Debugf("Calculated fee is %s", fee)
 
-	return fee
+	return fee, nil
 }
 
 // isDustAmount determines whether a transaction output value and script length would

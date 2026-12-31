@@ -138,8 +138,7 @@ func TestWalletInputSignatures(t *testing.T) {
 			require.ErrorContains(t, err, "invalid signature for wallet input")
 			outputs, err := s.transactions.SpendableOutputs()
 			require.NoError(t, err)
-			require.Len(t, outputs, 1)
-			require.Contains(t, outputs, wire.OutPoint{Hash: spend.TxHash(), Index: 0})
+			require.Empty(t, outputs)
 			listed, err := s.transactions.Transactions(func(blockchain.ScriptHashHex) bool { return false })
 			require.NoError(t, err)
 			require.Len(t, listed, 2)
@@ -195,7 +194,7 @@ func TestWalletInputSignaturesLateParent(t *testing.T) {
 }
 
 // A valid conflicting spender must not hide an invalid cached spend from verification when the
-// parent arrives. The single-spender input index is insufficient to find every affected transaction.
+// parent arrives. All competing spends must be checked.
 func TestWalletInputSignaturesConflictingSpenders(t *testing.T) {
 	s := newSignatureTest(t)
 	address := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
@@ -343,7 +342,7 @@ func TestWalletInputSignaturesExistingHistory(t *testing.T) {
 	cached.TxIn[0].Witness = nil
 	require.Equal(t, spend.TxHash(), cached.TxHash())
 	require.NoError(t, transactions.DBUpdate(s.db, func(db transactions.DBTxInterface) error {
-		return db.PutTx(cached.TxHash(), cached, 0, nil)
+		return db.PutTx(cached.TxHash(), cached, 0)
 	}))
 
 	incoming := newTx(chainhash.HashH(nil), 1, address, 2000)
@@ -384,4 +383,17 @@ func TestWalletInputSignaturesHighS(t *testing.T) {
 	require.NoError(t, err)
 	s.blockchainMock.RegisterTxs(parent, spend)
 	s.updateAddressHistory(address, txHistory(parent, spend))
+}
+
+// A malformed value in one history entry rolls back the entire update, including valid rows.
+func TestHistoryAmountRange(t *testing.T) {
+	s := newSignatureTest(t)
+	address := signingAddress(t, signing.ScriptTypeP2WPKH, 0)
+	valid := newTx(chainhash.HashH(nil), 0, address, 100)
+	invalid := newTx(chainhash.HashH(nil), 1, address, -1)
+	s.blockchainMock.RegisterTxs(valid, invalid)
+	require.ErrorContains(t, s.transactions.UpdateAddressHistory(address.PubkeyScriptHashHex(), txHistory(valid, invalid)), "monetary range")
+	balance, err := s.transactions.Balance()
+	require.NoError(t, err)
+	require.Equal(t, newBalance(0, 0), balance)
 }

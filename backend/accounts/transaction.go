@@ -35,9 +35,19 @@ const (
 	// TxStatusComplete means the tx is complete, depending on the number of confirmations needed
 	// for the respective coin.
 	TxStatusComplete TxStatus = "complete"
-	// TxStatusFailed means the tx is confirmed but considered failed, e.g. a ETH transaction with a
-	// too low gas limit.
+	// TxStatusFailed includes reverted Ethereum transactions and spends invalidated by a confirmed conflict.
 	TxStatusFailed TxStatus = "failed"
+)
+
+// SPVStatus is independent of payment execution status.
+type SPVStatus string
+
+// SPV statuses describe the inclusion evidence for transactions subject to verification.
+const (
+	SPVUnconfirmed SPVStatus = "unconfirmed"
+	SPVAwaiting    SPVStatus = "awaitingProof"
+	SPVVerified    SPVStatus = "verified"
+	SPVFailed      SPVStatus = "failed"
 )
 
 // AddressAndAmount holds an address and the corresponding amount.
@@ -90,13 +100,18 @@ type TransactionData struct {
 	DeductedAmount coin.Amount
 	// Balance is balance of the account at the time of this transaction. It is the sum of all
 	// transactions up to this point.
-	// This value is only valid as part of `OrderedTransactions`.
+	// Valid only for ordered histories with complete verification.
 	Balance coin.Amount
 
 	// Addresses money was sent to / received on.
 	Addresses []AddressAndAmount
 
 	// --- Fields only used by BTC follow:
+
+	// SPVStatus describes local inclusion verification for transactions subject to SPV.
+	SPVStatus SPVStatus
+	// MissingFunding indicates that a known wallet input is absent from the current history.
+	MissingFunding bool
 
 	// FeeRatePerKb is the fee rate of the tx (fee / tx size).
 	FeeRatePerKb *btcutil.Amount
@@ -148,11 +163,26 @@ func (s byHeight) Swap(i, j int) { s[i], s[j] = s[j], s[i] }
 // OrderedTransactions is a list of transactions sorted from newest to oldest.
 type OrderedTransactions []*TransactionData
 
+// VerificationIncomplete marks histories where even a positive running balance
+// can be wrong: a spend may have verified before its funding transaction.
+func (txs OrderedTransactions) VerificationIncomplete() bool {
+	for _, tx := range txs {
+		if tx.Status == TxStatusFailed {
+			continue
+		}
+		if tx.SPVStatus == SPVAwaiting || tx.SPVStatus == SPVFailed || tx.isConfirmed() && tx.MissingFunding {
+			return true
+		}
+	}
+	return false
+}
+
 // NewOrderedTransactions sorts the transactions from newest to oldest.
 // The input list is modified in place and must not be used anymore after calling this function.
 func NewOrderedTransactions(txs []*TransactionData) OrderedTransactions {
 	sort.Sort(sort.Reverse(byHeight(txs)))
 
+	incomplete := OrderedTransactions(txs).VerificationIncomplete()
 	balance := big.NewInt(0)
 	for i := len(txs) - 1; i >= 0; i-- {
 		deductedAmount := coin.NewAmountFromInt64(0)
@@ -181,13 +211,17 @@ func NewOrderedTransactions(txs []*TransactionData) OrderedTransactions {
 				deductedAmount = *tx.Fee
 			}
 		}
-		tx.Balance = coin.NewAmount(balance)
+		if incomplete {
+			tx.Balance = coin.NewAmountFromInt64(0)
+		} else {
+			tx.Balance = coin.NewAmount(balance)
+		}
 		tx.DeductedAmount = deductedAmount
 	}
 	return txs
 }
 
-// LatestConfirmedBalance returns the balance at the newest confirmed transaction.
+// LatestConfirmedBalance returns the newest confirmed balance for a complete history.
 func (txs OrderedTransactions) LatestConfirmedBalance() coin.Amount {
 	for _, tx := range txs {
 		if tx.isConfirmed() {
@@ -237,6 +271,9 @@ func (txs OrderedTransactions) EarliestTime() (time.Time, error) {
 // provides the balance of the account at each step.
 func (txs OrderedTransactions) Timeseries(
 	start, end time.Time, interval time.Duration) ([]TimeseriesEntry, error) {
+	if txs.VerificationIncomplete() {
+		return nil, errp.WithStack(errors.ErrNotAvailable)
+	}
 	for _, tx := range txs {
 		if tx.isConfirmed() && tx.Timestamp == nil {
 			return nil, errp.WithStack(errors.ErrNotAvailable)

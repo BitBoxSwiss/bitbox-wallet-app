@@ -392,6 +392,7 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 	// Total number of transactions across all active accounts.
 	totalNumberOfTransactions := 0
 	transactionHistoryMissing := false
+	verificationIncomplete := false
 	for index := range accountViews {
 		accountView := &accountViews[index]
 		if accountView.Record.Inactive {
@@ -410,16 +411,6 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 			return nil, err
 		}
 		totalNumberOfTransactions += len(txs)
-		chartCashFlows = backend.appendChartCashFlows(account.Coin(), fiat, txs, chartCashFlows)
-		if includeTransactionMarkers {
-			chartAccounts = append(chartAccounts, chartTransactionAccount{
-				accountCoin: account.Coin(),
-				rateUpdater: account.Config().RateUpdater,
-				txs:         txs,
-			})
-		}
-
-		coinDecimals := coin.DecimalsExp(account.Coin(), false)
 
 		// HACK: The latest prices might deviate from the latest historical prices (which can lag
 		// behind by many minutes), which results in different total balances in the chart and the
@@ -433,6 +424,11 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 		currentTotal.Add(currentTotal, fiatValue)
 		currentTotalMissing = false
 
+		if txs.VerificationIncomplete() {
+			chartDataMissing = true
+			verificationIncomplete = true
+			continue
+		}
 		performanceFiatValue, err := backend.convertToFiat(account.Coin(), txs.LatestConfirmedBalance(), fiat)
 		if err != nil {
 			return nil, err
@@ -448,7 +444,7 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 			account.Coin().Code(),
 			account.Coin().Code(),
 			fiat,
-			coinDecimals,
+			coin.DecimalsExp(account.Coin(), false),
 			txs,
 			until,
 			chartEntriesDaily,
@@ -462,6 +458,14 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 			continue
 		}
 
+		chartCashFlows = backend.appendChartCashFlows(account.Coin(), fiat, txs, chartCashFlows)
+		if includeTransactionMarkers {
+			chartAccounts = append(chartAccounts, chartTransactionAccount{
+				accountCoin: account.Coin(),
+				rateUpdater: account.Config().RateUpdater,
+				txs:         txs,
+			})
+		}
 	}
 
 	if backend.hasLightningAccount() {
@@ -488,14 +492,6 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 				lightningTxs = nil
 			}
 			totalNumberOfTransactions += len(lightningTxs)
-			chartCashFlows = backend.appendChartCashFlows(btcCoin, fiat, lightningTxs, chartCashFlows)
-			if includeTransactionMarkers {
-				chartAccounts = append(chartAccounts, chartTransactionAccount{
-					accountCoin: btcCoin,
-					rateUpdater: backend.RatesUpdater(),
-					txs:         lightningTxs,
-				})
-			}
 
 			performanceFiatValue, err := backend.convertToFiat(
 				btcCoin,
@@ -508,6 +504,15 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 			performanceTotal.Add(performanceTotal, performanceFiatValue)
 
 			if !chartDataMissing {
+				chartCashFlows = backend.appendChartCashFlows(btcCoin, fiat, lightningTxs, chartCashFlows)
+				if includeTransactionMarkers {
+					chartAccounts = append(chartAccounts, chartTransactionAccount{
+						accountCoin: btcCoin,
+						rateUpdater: backend.RatesUpdater(),
+						txs:         lightningTxs,
+					})
+				}
+
 				lightningChartDataMissing, err := backend.addTxsToChart(
 					coin.CodeBTC,
 					coinCodeLightning,
@@ -586,33 +591,36 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 		chartDataMissing = false
 	}
 
-	var transactionMarkers *ChartTransactionMarkers
-	if includeTransactionMarkers && !chartDataMissing {
-		transactionMarkers = chartTransactionMarkers(chartAccounts, fiat, hourlyFrom, now)
+	chart := &Chart{
+		DataMissing:   chartDataMissing,
+		Fiat:          fiat,
+		IsUpToDate:    isUpToDate,
+		LastTimestamp: lastTimestamp,
 	}
-
-	var chartTotal *float64
 	var chartPerformanceTotal *float64
-	var formattedChartTotal string
 	if !currentTotalMissing {
 		tot, _ := currentTotal.Float64()
-		chartTotal = &tot
-		formattedChartTotal = coin.FormatAsCurrency(currentTotal, fiat)
+		chart.Total = &tot
+		chart.FormattedTotal = coin.FormatAsCurrency(currentTotal, fiat)
 		performanceTot, _ := performanceTotal.Float64()
 		chartPerformanceTotal = &performanceTot
+	}
+	if verificationIncomplete {
+		return chart, nil
 	}
 
 	chartDataDailyForPerformance := toSortedSlice(chartEntriesDaily, fiat)
 	chartDataHourlyForPerformance := toSortedSlice(chartEntriesHourly, fiat)
-	chartDataDaily := trimLeadingZeroes(chartDataDailyForPerformance, len(chartEntriesDaily) > 0)
-	chartDataHourly := trimLeadingZeroes(chartDataHourlyForPerformance, len(chartEntriesHourly) > 0)
-	slices.SortFunc(chartCashFlows, func(a, b chartCashFlow) int {
-		return a.Time.Compare(b.Time)
-	})
-
-	chartPerformance := ChartPerformanceByDisplay{}
+	chart.DataDaily = trimLeadingZeroes(chartDataDailyForPerformance, len(chartEntriesDaily) > 0)
+	chart.DataHourly = trimLeadingZeroes(chartDataHourlyForPerformance, len(chartEntriesHourly) > 0)
 	if !chartDataMissing {
-		chartPerformance = computeChartPerformance(
+		if includeTransactionMarkers {
+			chart.TransactionMarkers = chartTransactionMarkers(chartAccounts, fiat, hourlyFrom, now)
+		}
+		slices.SortFunc(chartCashFlows, func(a, b chartCashFlow) int {
+			return a.Time.Compare(b.Time)
+		})
+		chart.Performance = computeChartPerformance(
 			now,
 			chartDataDailyForPerformance,
 			chartDataHourlyForPerformance,
@@ -621,16 +629,5 @@ func (backend *Backend) ChartData(includeTransactionMarkers bool) (*Chart, error
 		)
 	}
 
-	return &Chart{
-		DataMissing:        chartDataMissing,
-		DataDaily:          chartDataDaily,
-		DataHourly:         chartDataHourly,
-		Fiat:               fiat,
-		Performance:        chartPerformance,
-		Total:              chartTotal,
-		FormattedTotal:     formattedChartTotal,
-		IsUpToDate:         isUpToDate,
-		LastTimestamp:      lastTimestamp,
-		TransactionMarkers: transactionMarkers,
-	}, nil
+	return chart, nil
 }

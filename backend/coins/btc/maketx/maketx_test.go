@@ -4,6 +4,7 @@ package maketx_test
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/errors"
@@ -230,10 +231,12 @@ func (s *newTxSuite) check(
 	if !spendAll {
 		changeLen = len(s.changeAddress.PubkeyScript())
 	}
-	expectedFee := maketx.TstFeeForSerializeSize(
+	expectedFee, err := maketx.TstFeeForSerializeSize(
 		feePerKb,
 		maketx.TstEstimateTxSize(inputConfigurations, len(output.PkScript), changeLen),
-		s.log) + expectedDustDonation
+		s.log)
+	s.Require().NoError(err)
+	expectedFee += expectedDustDonation
 	s.Require().Equal(expectedFee, txFee)
 	s.Require().Equal(expectedFee, txProposal.Fee)
 	s.Require().Equal(expectedAmount, txProposal.Amount)
@@ -347,4 +350,10 @@ func (s *newTxSuite) TestNewTxCoinSelection() {
 
 	s.check(true, btcutil.Amount(100299738), feePerKb, s.buildUTXO(mBTC, 2*mBTC, 1000*mBTC+txSizeOneInput), s.change(0), noDust, s.selectCoins(0, 1, 2))
 
+}
+
+// A fee rate from the server must not wrap into an affordable fee.
+func (s *newTxSuite) TestFeeOverflow() {
+	_, err := maketx.TstFeeForSerializeSize(math.MaxInt64, 250, s.log)
+	s.Require().Error(err)
 }

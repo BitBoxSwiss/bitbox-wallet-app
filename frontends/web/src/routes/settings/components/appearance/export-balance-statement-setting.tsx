@@ -78,6 +78,8 @@ export const ExportBalanceStatementSetting = ({ accounts }: TProps) => {
       } else if (!result.aborted) {
         if (result.errorCode === 'sepoliaBalanceStatementUnsupported') {
           alertUser(t('settings.balanceStatement.export.errors.sepoliaBalanceStatementUnsupported'));
+        } else if (result.errorCode === 'transactionVerificationIncomplete') {
+          alertUser(t('settings.balanceStatement.export.errors.transactionVerificationIncomplete'));
         } else if (result.errorCode === 'syncInProgress') {
           alertUser(t('send.error.syncInProgress'));
         } else {

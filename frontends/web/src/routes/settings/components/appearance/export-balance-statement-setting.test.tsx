@@ -120,6 +120,23 @@ describe('ExportBalanceStatementSetting', () => {
     expect(screen.getByRole('button', { name: 'Generate PDF' })).toBeEnabled();
   });
 
+  // The dialog stays open when an incomplete proof history prevents a reliable statement.
+  it('explains why transaction verification blocks the export', async () => {
+    vi.mocked(exportBalanceStatement).mockResolvedValue({
+      success: false,
+      aborted: false,
+      errorCode: 'transactionVerificationIncomplete',
+      message: 'transactionVerificationIncomplete',
+    });
+    await generateStatement();
+    await waitFor(() => {
+      expect(alertUser).toHaveBeenCalledWith(
+        en.settings.balanceStatement.export.errors.transactionVerificationIncomplete
+      );
+    });
+    expect(screen.getByRole('button', { name: 'Generate PDF' })).toBeEnabled();
+  });
+
   // A snapshot requested during the initial BTC/LTC sync must explain that the
   // user can retry once syncing finishes, rather than silently ignoring its error code.
   it('explains an account sync failure', async () => {

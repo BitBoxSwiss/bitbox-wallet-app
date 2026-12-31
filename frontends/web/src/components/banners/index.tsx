@@ -7,6 +7,7 @@ import { Update } from './update';
 import { FirmwareUpdateBanner } from './firmware-update';
 import { Banner } from './banner';
 import { MobileDataWarning } from './mobiledatawarning';
+import { SPVWarning } from './spv-warning';
 import { Offline } from './offline';
 import { SDCardWarning } from './sdcard';
 import { AttestationWarnings } from './attestation';
@@ -31,6 +32,7 @@ export const GlobalBanners = ({
       <Banner msgKey="bitbox02" />
       <Banner msgKey="bitbox02nova" />
       <MobileDataWarning />
+      <SPVWarning />
       <Offline />
       {!isManagingBackups && <SDCardWarning devices={devices} />}
     </>

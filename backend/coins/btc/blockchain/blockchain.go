@@ -83,7 +83,11 @@ type HeadersResult struct {
 	Max int
 }
 
-// GetMerkleResult is returned by GetMerkle().
+// ErrInvalidMerkleProof identifies a malformed proof response.
+var ErrInvalidMerkleProof = errp.New("invalid Merkle proof")
+
+// GetMerkleResult is a proof for the requested height. GetMerkle rejects
+// mismatched response heights with ErrInvalidMerkleProof.
 type GetMerkleResult struct {
 	Merkle []TXHash
 	Pos    int

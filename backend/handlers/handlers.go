@@ -69,6 +69,7 @@ type Backend interface {
 	Coin(coinpkg.Code) (coinpkg.Coin, error)
 	Testing() bool
 	Accounts() backend.AccountViews
+	HasSPVFailures() (bool, error)
 	SwapQuote(sellAccountCode accountsTypes.Code, buyCoinCode, sellAmount string) (backend.SwapQuoteResult, *swapkit.APIError)
 	PrepareSwap(buyAccountCode, sellAccountCode accountsTypes.Code, routeID, sellAmount string) (*backend.SwapPreparation, error)
 	SwapAccounts() (backend.SwapAccounts, error)
@@ -249,6 +250,7 @@ func NewHandlers(
 	getAPIRouterNoError(apiRouter)("/account/{code}/parse-payment-input", handlers.getParsePaymentInput).Methods("GET")
 	getAPIRouterNoError(apiRouter)("/swap/accounts", handlers.getSwapAccounts).Methods("GET")
 	getAPIRouterNoError(apiRouter)("/swap/status", handlers.getSwapStatus).Methods("GET")
+	getAPIRouterNoError(apiRouter)("/spv/status", handlers.getSPVStatus).Methods("GET")
 	getAPIRouterNoError(apiRouter)("/accounts/balance-summary", handlers.getAccountsBalanceSummary).Methods("GET")
 	getAPIRouterNoError(apiRouter)("/account/{accountCode}/activity", handlers.postAccountActivity).Methods("POST")
 	getAPIRouterNoError(apiRouter)("/set-account-active", handlers.postSetAccountActive).Methods("POST")
@@ -981,6 +983,14 @@ func (handlers *Handlers) postBtcFormatUnit(r *http.Request) interface{} {
 	handlers.backend.Lightning().NotifyBalanceReload()
 
 	return response{Success: true}
+}
+
+func (handlers *Handlers) getSPVStatus(*http.Request) interface{} {
+	failed, err := handlers.backend.HasSPVFailures()
+	if err != nil {
+		return map[string]interface{}{"success": false, "errorMessage": err.Error()}
+	}
+	return map[string]interface{}{"success": true, "hasVerificationFailures": failed}
 }
 
 // getAccountsBalanceSummary returns the total balance summary of all coins and accounts.

@@ -12,12 +12,29 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+// Inclusion is absent only for settled historical transactions.
+// BlockHash binds either outcome to the header used to check the proof.
+type Inclusion struct {
+	Height    int             `json:"height,omitempty"`
+	BlockHash *chainhash.Hash `json:"blockHash,omitempty"`
+	Failed    bool            `json:"failed,omitempty"`
+}
+
+// HasProof reports a successful proof for the stored block. Confirmation
+// separately checks that the block is still on the active chain.
+func (proof *Inclusion) HasProof() bool {
+	return proof != nil && proof.BlockHash != nil && !proof.Failed
+}
+
 // DBTxInfo contains data stored for a wallet transaction.
 type DBTxInfo struct {
 	Tx               *wire.MsgTx     `json:"Tx"`
 	Height           int             `json:"Height"`
 	Addresses        map[string]bool `json:"addresses"`
-	Verified         *bool           `json:"Verified"`
+	Verified         *bool           `json:"Verified,omitempty"`     // Historical verification result.
+	LegacyHeight     int             `json:"legacyHeight,omitempty"` // Previously verified height until a proof binds it to a block.
+	Inclusion        *Inclusion      `json:"inclusion,omitempty"`
+	LocalChange      *int            `json:"localChange,omitempty"` // Change output index from a successful local broadcast.
 	HeaderTimestamp  *time.Time      `json:"ts"`
 	CreatedTimestamp *time.Time      `json:"created"`
 
@@ -25,6 +42,51 @@ type DBTxInfo struct {
 	// is faster to access it this way than to recompute it.  It is not serialized and stored in the
 	// database.
 	TxHash chainhash.Hash `json:"-"`
+}
+
+// ProofHeight falls back to the historical height if Electrum withdraws
+// a confirmation before we have bound it to a block on the active chain.
+func (info *DBTxInfo) ProofHeight() int {
+	if info.Height > 0 {
+		return info.Height
+	}
+	return info.LegacyHeight
+}
+
+// Withdrawn reports whether every address history omits the transaction,
+// including the server's mempool reports.
+func (info *DBTxInfo) Withdrawn() bool {
+	return info.Height == 0 && len(info.Addresses) == 0
+}
+
+// AddressScripts derives the script hashes touched by a proved transaction from its bytes
+// and known wallet prevouts. Address history associations alone are supplied by the server.
+func (info *DBTxInfo) AddressScripts(db DBTxInterface) (map[string]bool, error) {
+	if info.Inclusion == nil {
+		return info.Addresses, nil
+	}
+	scripts, err := info.inputScripts(db)
+	if err != nil {
+		return nil, err
+	}
+	for _, out := range info.Tx.TxOut {
+		scripts[string(getScriptHashHex(out))] = true
+	}
+	return scripts, nil
+}
+
+func (info *DBTxInfo) inputScripts(db DBTxInterface) (map[string]bool, error) {
+	scripts := make(map[string]bool)
+	for _, in := range info.Tx.TxIn {
+		out, _, err := db.KnownOutput(in.PreviousOutPoint)
+		if err != nil {
+			return nil, err
+		}
+		if out != nil {
+			scripts[string(getScriptHashHex(out))] = true
+		}
+	}
+	return scripts, nil
 }
 
 // DBTxInterface needs to be implemented to persist all wallet/transaction related data.
@@ -36,18 +98,20 @@ type DBTxInterface interface {
 	// Commit().
 	Rollback()
 
-	// PutTx stores a transaction and it's height (according to
+	// PutTx indexes transaction inputs and stores the reported height (according to
 	// https://github.com/kyuupichan/electrumx/blob/46f245891cb62845f9eec0f9549526a7e569eb03/docs/protocol-basics.rst#status).
-	PutTx(txHash chainhash.Hash, tx *wire.MsgTx, height int, headerTimestamp *time.Time) error
+	PutTx(txHash chainhash.Hash, tx *wire.MsgTx, height int) error
 
-	// DeleteTx deletes a transaction (nothing happens if not found).
+	// DeleteTx removes a withdrawn transaction and its indexes, retaining a
+	// local payment and its reservations while another payment spends its change.
 	DeleteTx(txHash chainhash.Hash) error
 
 	// AddAddressToTx adds an address associated with a transaction. Retrieve them with `TxInfo()`.
 	AddAddressToTx(chainhash.Hash, blockchain.ScriptHashHex) error
-	RemoveAddressFromTx(chainhash.Hash, blockchain.ScriptHashHex) (bool, error)
+	// RemoveAddressFromTx returns the remaining record, or nil for an unknown transaction.
+	RemoveAddressFromTx(chainhash.Hash, blockchain.ScriptHashHex) (*DBTxInfo, error)
 
-	// TxInfo retrieves all data stored with for a transaction. nil is returned if not found.
+	// TxInfo returns a record with a nil Tx when the transaction is unknown.
 	TxInfo(chainhash.Hash) (*DBTxInfo, error)
 
 	// Transactions retrieves all stored transaction hashes.
@@ -56,20 +120,19 @@ type DBTxInterface interface {
 	// UnverifiedTransactions retrieves all stored transaction hashes of unverified transactions.
 	UnverifiedTransactions() ([]chainhash.Hash, error)
 
-	// MarkTxVerified marks a tx as verified. Stores timestamp of the header this tx appears in.
-	MarkTxVerified(txHash chainhash.Hash, headerTimestamp time.Time) error
+	// CheckedTransactions lists SPV records bound to a block for reorg reconciliation.
+	CheckedTransactions() ([]chainhash.Hash, error)
+	// SPVWarningCandidates lists rejected proofs and possible withdrawals.
+	SPVWarningCandidates() ([]chainhash.Hash, error)
+	SetInclusion(chainhash.Hash, Inclusion) error
 
-	// PutInput stores a transaction input. It is referenced by the output it spends. The
-	// transaction hash of the transaction this input was found in is recorded. TODO: store slice of
-	// inputs along with the txhash they appear in. If there are more than one, a double spend is
-	// detected.
-	PutInput(wire.OutPoint, chainhash.Hash) error
+	// PutBroadcast reserves inputs and records designated change after a successful send.
+	PutBroadcast(*wire.MsgTx, int) error
+	UnreportedBroadcasts() ([]chainhash.Hash, error)
+	DeleteIfUnreported(chainhash.Hash) error
 
-	// Input retrieves an input. `nil, nil` is returned if not found.
-	Input(wire.OutPoint) (*chainhash.Hash, error)
-
-	// DeleteInput deletes an input (nothing happens if not found).
-	DeleteInput(wire.OutPoint) error
+	Conflicts() ([][]chainhash.Hash, error)
+	Spenders(wire.OutPoint) ([]chainhash.Hash, error)
 
 	// PutOutput stores an Output.
 	PutOutput(wire.OutPoint, *wire.TxOut) error
@@ -78,12 +141,9 @@ type DBTxInterface interface {
 	Output(wire.OutPoint) (*wire.TxOut, error)
 	Outputs() (map[wire.OutPoint]*wire.TxOut, error)
 
-	// KnownOutput retrieves a wallet output, including outputs removed from the current
-	// history. Use only for signature verification, not for balances or coin selection.
-	KnownOutput(wire.OutPoint) (*wire.TxOut, error)
-
-	// DeleteOutput deletes an output (nothing happens if not found).
-	DeleteOutput(wire.OutPoint) error
+	// KnownOutput returns a wallet output and whether it was removed from the current
+	// history. Use for signature checks and historical ownership only.
+	KnownOutput(wire.OutPoint) (*wire.TxOut, bool, error)
 
 	// PutAddressHistory stores an address history.
 	PutAddressHistory(blockchain.ScriptHashHex, blockchain.TxHistory) error

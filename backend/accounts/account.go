@@ -3,8 +3,6 @@
 package accounts
 
 import (
-	"io"
-
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/accounts/notes"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/coin"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/paymentrequest"
@@ -88,8 +86,8 @@ type Interface interface {
 	// SetTxNote sets a tx note and refreshes transactions if the note changed.
 	SetTxNote(txID string, note string) error
 
-	// ExportCSV exports the given transaction in CSV format (comma-separated).
-	ExportCSV(w io.Writer, transactions []*TransactionData) error
+	// ExportCSV saves the transaction history after checking that verification is complete.
+	ExportCSV(transactions OrderedTransactions) error
 }
 
 // Info holds account information.

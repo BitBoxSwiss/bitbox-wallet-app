@@ -5,6 +5,7 @@ package maketx
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"math"
 	mrand "math/rand"
 	"sort"
 	"time"
@@ -180,7 +181,10 @@ func NewTxSpendAll(
 		toInputConfigurations(spendableOutputs, selectedOutPoints),
 		outputInfo.pkScriptLen(),
 		0)
-	maxRequiredFee := feeForSerializeSize(feePerKb, txSize, log)
+	maxRequiredFee, err := feeForSerializeSize(feePerKb, txSize, log)
+	if err != nil {
+		return nil, err
+	}
 	if outputsSum <= maxRequiredFee {
 		return nil, errp.WithStack(errors.ErrInsufficientFunds)
 	}
@@ -231,13 +235,16 @@ func NewTx(
 
 	targetAmount := btcutil.Amount(output.Value)
 	if targetAmount <= 0 {
-		panic("amount must be positive")
+		return nil, errp.WithStack(errors.ErrInvalidAmount)
 	}
 	outputs := []*wire.TxOut{output}
 	changePKScript := changeAddress.PubkeyScript()
 
 	targetFee := btcutil.Amount(0)
 	for {
+		if targetFee > math.MaxInt64-targetAmount {
+			return nil, errp.WithStack(errors.ErrInsufficientFunds)
+		}
 		selectedOutputsSum, selectedOutPoints, err := coinSelection(
 			targetAmount+targetFee,
 			spendableOutputs,
@@ -250,7 +257,10 @@ func NewTx(
 			toInputConfigurations(spendableOutputs, selectedOutPoints),
 			outputInfo.pkScriptLen(),
 			len(changePKScript))
-		maxRequiredFee := feeForSerializeSize(feePerKb, txSize, log)
+		maxRequiredFee, err := feeForSerializeSize(feePerKb, txSize, log)
+		if err != nil {
+			return nil, err
+		}
 		if selectedOutputsSum-targetAmount < maxRequiredFee {
 			targetFee = maxRequiredFee
 			continue

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
+	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/transactions"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/types"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/test"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -99,7 +100,7 @@ func TestTxSerialization(t *testing.T) {
 	}
 	txHash := tx.TxHash()
 
-	dbTx.PutTx(txHash, tx, 999, nil)
+	dbTx.PutTx(txHash, tx, 999)
 
 	retrievedTx, err := dbTx.TxInfo(txHash)
 	require.NoError(t, err)
@@ -186,9 +187,6 @@ func TestTxQuick(t *testing.T) {
 			txOuts []wire.TxOut,
 			txLocktime uint32,
 			expectedHeight int,
-			setHeaderTimestamp bool,
-			headerTimestampSeconds int32,
-			headerTimestampNanos uint32,
 		) bool {
 			txInRefs := make([]*wire.TxIn, len(txIns))
 			for k, v := range txIns {
@@ -205,13 +203,7 @@ func TestTxQuick(t *testing.T) {
 				LockTime: txLocktime,
 			}
 			expectedTxHash := expectedTx.TxHash()
-			var headerTimestamp *time.Time
-			if setHeaderTimestamp {
-				nanos := int64(headerTimestampNanos % 1e9)
-				timestamp := time.Unix(int64(headerTimestampSeconds), nanos)
-				headerTimestamp = &timestamp
-			}
-			if err := tx.PutTx(expectedTxHash, expectedTx, expectedHeight, headerTimestamp); err != nil {
+			if err := tx.PutTx(expectedTxHash, expectedTx, expectedHeight); err != nil {
 				return false
 			}
 			txInfo, err := tx.TxInfo(expectedTxHash)
@@ -227,14 +219,7 @@ func TestTxQuick(t *testing.T) {
 			if txInfo.Height != expectedHeight {
 				return false
 			}
-			if setHeaderTimestamp {
-				if txInfo.HeaderTimestamp == nil {
-					return false
-				}
-				if txInfo.HeaderTimestamp.UnixNano() != headerTimestamp.UnixNano() {
-					return false
-				}
-			} else if txInfo.HeaderTimestamp != nil {
+			if txInfo.Inclusion == nil || txInfo.HeaderTimestamp != nil {
 				return false
 			}
 			if txInfo.CreatedTimestamp == nil {
@@ -244,20 +229,22 @@ func TestTxQuick(t *testing.T) {
 				return false
 			}
 			allTxHashes[expectedTxHash] = struct{}{}
-			allUnverifiedTxHashes[expectedTxHash] = struct{}{}
+			if expectedHeight > 0 {
+				allUnverifiedTxHashes[expectedTxHash] = struct{}{}
+			}
 			return checkTxHashes()
 		}
 		require.NoError(t, quick.Check(f, nil))
 
 		for txHash := range allUnverifiedTxHashes {
 			t.Run("", func(t *testing.T) {
-				expectedHeaderTimestamp := time.Unix(time.Now().Unix(), 123)
-				require.NoError(t, tx.MarkTxVerified(txHash, expectedHeaderTimestamp))
+				block := chainhash.HashH([]byte("block"))
+				require.NoError(t, tx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block}))
 				delete(allUnverifiedTxHashes, txHash)
 				require.True(t, checkTxHashes())
 				txInfo, err := tx.TxInfo(txHash)
 				require.NoError(t, err)
-				require.Equal(t, expectedHeaderTimestamp.String(), txInfo.HeaderTimestamp.String())
+				require.Equal(t, &block, txInfo.Inclusion.BlockHash)
 				now := time.Now()
 				require.NotNil(t, txInfo.CreatedTimestamp)
 				require.True(t,
@@ -271,7 +258,45 @@ func TestTxQuick(t *testing.T) {
 	})
 }
 
-func TestPutTxHeaderTimestampNotOverwrittenWithNil(t *testing.T) {
+// Upgrading an existing SPV wallet indexes only rejected proofs and possible
+// omissions. Resolution and deletion must also remove them from the index.
+func TestMigrateSPVWarnings(t *testing.T) {
+	testTx(func(tx *Tx) {
+		block := chainhash.HashH([]byte("block"))
+		add := func(value int64, failed bool) *wire.MsgTx {
+			t.Helper()
+			msg := wire.NewMsgTx(wire.TxVersion)
+			msg.AddTxOut(wire.NewTxOut(value, nil))
+			hash := msg.TxHash()
+			require.NoError(t, tx.PutTx(hash, msg, 100))
+			require.NoError(t, tx.SetInclusion(hash, transactions.Inclusion{BlockHash: &block, Failed: failed}))
+			return msg
+		}
+		add(10, false)
+		missing := add(20, false)
+		rejected := add(30, true)
+		require.NoError(t, tx.PutTx(missing.TxHash(), missing, 0))
+		require.NoError(t, tx.tx.DeleteBucket([]byte(bucketSPVWarnings)))
+		config := tx.tx.Bucket([]byte(bucketConfigKey))
+		require.NoError(t, config.Put([]byte("spvMigrated"), []byte{2}))
+		require.NoError(t, migrateSPV(tx.tx))
+		candidates, err := tx.SPVWarningCandidates()
+		require.NoError(t, err)
+		require.ElementsMatch(t, []chainhash.Hash{missing.TxHash(), rejected.TxHash()}, candidates)
+		pending, err := tx.UnverifiedTransactions()
+		require.NoError(t, err)
+		require.Equal(t, []chainhash.Hash{rejected.TxHash()}, pending)
+
+		require.NoError(t, tx.PutTx(missing.TxHash(), missing, 100))
+		require.NoError(t, tx.DeleteTx(rejected.TxHash()))
+		candidates, err = tx.SPVWarningCandidates()
+		require.NoError(t, err)
+		require.Empty(t, candidates)
+	})
+}
+
+// A changed height clears a rejection so the new claim can be verified independently.
+func TestPutTxHeightInvalidatesRejection(t *testing.T) {
 	testTx(func(tx *Tx) {
 		msgTx := &wire.MsgTx{
 			Version: wire.TxVersion,
@@ -283,16 +308,18 @@ func TestPutTxHeaderTimestampNotOverwrittenWithNil(t *testing.T) {
 		}
 		txHash := msgTx.TxHash()
 
-		t1 := time.Unix(123456, 789)
-		require.NoError(t, tx.PutTx(txHash, msgTx, 100, &t1))
+		require.NoError(t, tx.PutTx(txHash, msgTx, 100))
 
-		// Should not clear existing HeaderTimestamp.
-		require.NoError(t, tx.PutTx(txHash, msgTx, 101, nil))
+		block := chainhash.HashH(nil)
+		require.NoError(t, tx.SetInclusion(txHash, transactions.Inclusion{BlockHash: &block, Failed: true}))
+		require.NoError(t, tx.PutTx(txHash, msgTx, 101))
 
 		txInfo, err := tx.TxInfo(txHash)
 		require.NoError(t, err)
-		require.NotNil(t, txInfo.HeaderTimestamp)
-		require.Equal(t, t1.UnixNano(), txInfo.HeaderTimestamp.UnixNano())
+		require.Nil(t, txInfo.Inclusion.BlockHash)
+		pending, err := tx.UnverifiedTransactions()
+		require.NoError(t, err)
+		require.Equal(t, []chainhash.Hash{txHash}, pending)
 		require.Equal(t, 101, txInfo.Height)
 	})
 }
@@ -323,15 +350,15 @@ func TestInput(t *testing.T) {
 		})
 
 		// does not exist yet
-		input, err := tx.Input(outpoint1)
+		input, err := tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 
 		// no-op, does not exist yet
-		require.NoError(t, tx.DeleteInput(outpoint1))
+		require.NoError(t, tx.deleteInput(outpoint1, txhash1))
 
-		require.NoError(t, tx.PutInput(outpoint1, txhash1))
-		require.NoError(t, tx.PutInput(outpoint2, txhash2))
+		require.NoError(t, tx.putInput(outpoint1, txhash1))
+		require.NoError(t, tx.putInput(outpoint2, txhash2))
 
 		// Test actual db store against fixtures to ensure compatibility does not break
 		require.Equal(t,
@@ -343,16 +370,16 @@ func TestInput(t *testing.T) {
 			hex.EncodeToString(getRawValue(tx, "inputs", []byte("6666666666666666666666666666666666666666666666666666666666666666:32"))),
 		)
 
-		input, err = tx.Input(outpoint1)
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
-		require.Equal(t, &txhash1, input)
+		require.Equal(t, []chainhash.Hash{txhash1}, input)
 
-		input, err = tx.Input(outpoint2)
+		input, err = tx.Spenders(outpoint2)
 		require.NoError(t, err)
-		require.Equal(t, &txhash2, input)
+		require.Equal(t, []chainhash.Hash{txhash2}, input)
 
-		require.NoError(t, tx.DeleteInput(outpoint1))
-		input, err = tx.Input(outpoint1)
+		require.NoError(t, tx.deleteInput(outpoint1, txhash1))
+		input, err = tx.Spenders(outpoint1)
 		require.NoError(t, err)
 		require.Nil(t, input)
 	})
@@ -360,24 +387,24 @@ func TestInput(t *testing.T) {
 
 func TestInputQuick(t *testing.T) {
 	testTx(func(tx *Tx) {
-		allOutpoints := []wire.OutPoint{}
+		allOutpoints := map[wire.OutPoint]chainhash.Hash{}
 		f := func(outPoint wire.OutPoint, expectedTxHash chainhash.Hash) bool {
-			if err := tx.PutInput(outPoint, expectedTxHash); err != nil {
+			if err := tx.putInput(outPoint, expectedTxHash); err != nil {
 				return false
 			}
-			allOutpoints = append(allOutpoints, outPoint)
-			txHash, err := tx.Input(outPoint)
+			allOutpoints[outPoint] = expectedTxHash
+			txHash, err := tx.Spenders(outPoint)
 			if err != nil {
 				return false
 			}
-			return reflect.DeepEqual(&expectedTxHash, txHash)
+			return reflect.DeepEqual([]chainhash.Hash{expectedTxHash}, txHash)
 		}
 		require.NoError(t, quick.Check(f, nil))
 
-		for _, outPoint := range allOutpoints {
+		for outPoint, spender := range allOutpoints {
 			t.Run("", func(t *testing.T) {
-				require.NoError(t, tx.DeleteInput(outPoint))
-				txHash, err := tx.Input(outPoint)
+				require.NoError(t, tx.deleteInput(outPoint, spender))
+				txHash, err := tx.Spenders(outPoint)
 				require.NoError(t, err)
 				require.Nil(t, txHash)
 			})
@@ -475,7 +502,7 @@ func TestOutputsQuick(t *testing.T) {
 		for outPoint := range allOutputs {
 			t.Run("", func(t *testing.T) {
 				delete(allOutputs, outPoint)
-				require.NoError(t, tx.DeleteOutput(outPoint))
+				require.NoError(t, tx.deleteOutput(outPoint))
 				require.True(t, checkOutputs())
 				output, err := tx.Output(outPoint)
 				require.NoError(t, err)
@@ -485,43 +512,63 @@ func TestOutputsQuick(t *testing.T) {
 	})
 }
 
-// Removing an output from current history must preserve its script and amount for later signature
-// checks, including after reopening the database, without keeping it in the active output index.
+// Deleting a transaction preserves a competing spender's reservation and retains
+// the removed output's script and amount across restart until it is restored.
 func TestKnownOutputAfterRemoval(t *testing.T) {
 	filename := path.Join(t.TempDir(), "transactions.db")
 	db, err := NewDB(filename)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	outPoint := wire.OutPoint{Hash: chainhash.Hash{1}, Index: 2}
+	input := wire.OutPoint{Hash: chainhash.Hash{1}, Index: 2}
 	output := wire.NewTxOut(1234, []byte("script"))
+	spend := wire.NewMsgTx(wire.TxVersion)
+	spend.AddTxIn(wire.NewTxIn(&input, nil, nil))
+	spend.AddTxOut(output)
+	outPoint := wire.OutPoint{Hash: spend.TxHash()}
+	replacement := spend.Copy()
+	replacement.TxOut[0].Value--
 	tx, err := db.Begin(true)
 	require.NoError(t, err)
 	defer tx.Rollback()
-	known, err := tx.KnownOutput(outPoint)
+	known, removed, err := tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Nil(t, known)
+	require.False(t, removed)
+	require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0))
+	require.NoError(t, tx.PutTx(replacement.TxHash(), replacement, 0))
 	require.NoError(t, tx.PutOutput(outPoint, output))
-	known, err = tx.KnownOutput(outPoint)
+	known, removed, err = tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Equal(t, output, known)
-	require.NoError(t, tx.DeleteOutput(outPoint))
-	require.NoError(t, tx.DeleteOutput(outPoint))
+	require.False(t, removed)
+	require.NoError(t, tx.DeleteTx(spend.TxHash()))
+	require.NoError(t, tx.DeleteTx(spend.TxHash()))
 	require.NoError(t, tx.Commit())
 	require.NoError(t, db.Close())
 	db, err = NewDB(filename)
 	require.NoError(t, err)
-	tx, err = db.Begin(false)
+	tx, err = db.Begin(true)
 	require.NoError(t, err)
 	defer tx.Rollback()
-	known, err = tx.KnownOutput(outPoint)
+	spenders, err := tx.Spenders(input)
+	require.NoError(t, err)
+	require.Equal(t, []chainhash.Hash{replacement.TxHash()}, spenders)
+	known, removed, err = tx.KnownOutput(outPoint)
 	require.NoError(t, err)
 	require.Equal(t, output, known)
+	require.True(t, removed)
 	active, err := tx.Output(outPoint)
 	require.NoError(t, err)
 	require.Nil(t, active)
 	outputs, err := tx.Outputs()
 	require.NoError(t, err)
 	require.Empty(t, outputs)
+	require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0))
+	require.NoError(t, tx.PutOutput(outPoint, output))
+	known, removed, err = tx.KnownOutput(outPoint)
+	require.NoError(t, err)
+	require.Equal(t, output, known)
+	require.False(t, removed)
 }
 
 func TestAddressHistory(t *testing.T) {
@@ -616,4 +663,140 @@ func TestGapLimits(t *testing.T) {
 		require.Equal(t, uint16(321), limits.Receive)
 		require.Equal(t, uint16(123), limits.Change)
 	})
+}
+
+func putLegacy(t *testing.T, tx *Tx, msg *wire.MsgTx, height int, verified bool) {
+	t.Helper()
+	hash := msg.TxHash()
+	require.NoError(t, tx.modifyTx(hash[:], func(row *transactions.DBTxInfo) {
+		row.Tx, row.Height, row.Inclusion = msg, height, nil
+		if verified {
+			row.Verified = &verified
+		}
+	}))
+}
+
+// Successful historical proofs for both sides of a spend avoid a rescan.
+// An unsettled spend at upgrade or a later change to either side of the
+// spend brings the funding transaction under active-chain verification.
+// A demoted legacy spend also needs a proof at its recorded height.
+func TestLegacyFundingTransitions(t *testing.T) {
+	for _, action := range []string{"remove spend", "height change", "rediscover", "pending spend", "pending at upgrade"} {
+		t.Run(action, func(t *testing.T) {
+			testTx(func(tx *Tx) {
+				config := tx.tx.Bucket([]byte(bucketConfigKey))
+				require.NoError(t, config.Delete([]byte("spvMigrated")))
+				parent := wire.NewMsgTx(wire.TxVersion)
+				parent.AddTxOut(wire.NewTxOut(100, nil))
+				op := wire.OutPoint{Hash: parent.TxHash()}
+				spend := wire.NewMsgTx(wire.TxVersion)
+				spend.AddTxIn(wire.NewTxIn(&op, nil, nil))
+				spend.AddTxOut(wire.NewTxOut(90, nil))
+				require.NoError(t, tx.PutOutput(op, parent.TxOut[0]))
+				putLegacy(t, tx, parent, 5, true)
+				height := 6
+				if action == "pending at upgrade" {
+					height = 0
+				}
+				putLegacy(t, tx, spend, height, true)
+				require.NoError(t, migrateSPV(tx.tx))
+				pending, err := tx.UnverifiedTransactions()
+				require.NoError(t, err)
+				if action == "pending at upgrade" {
+					require.Equal(t, []chainhash.Hash{op.Hash}, pending)
+					return
+				}
+				require.Empty(t, pending)
+				spenders, err := tx.Spenders(op)
+				require.NoError(t, err)
+				require.Equal(t, []chainhash.Hash{spend.TxHash()}, spenders)
+
+				switch action {
+				case "remove spend":
+					require.NoError(t, tx.DeleteTx(spend.TxHash()))
+				case "height change":
+					require.NoError(t, tx.PutTx(op.Hash, parent, 6))
+				case "rediscover":
+					require.NoError(t, tx.DeleteTx(op.Hash))
+					require.NoError(t, tx.PutTx(op.Hash, parent, 5))
+				case "pending spend":
+					require.NoError(t, tx.PutTx(spend.TxHash(), spend, 0))
+				}
+				pending, err = tx.UnverifiedTransactions()
+				require.NoError(t, err)
+				if action == "pending spend" {
+					require.ElementsMatch(t, []chainhash.Hash{op.Hash, spend.TxHash()}, pending)
+				} else {
+					require.Equal(t, []chainhash.Hash{op.Hash}, pending)
+				}
+			})
+		})
+	}
+}
+
+// Repair a wallet opened with an older migration. Rebuild all competing
+// spenders, drop stale reservations and skip the shared coinbase input.
+func TestMigrateSpenders(t *testing.T) {
+	testTx(func(tx *Tx) {
+		config := tx.tx.Bucket([]byte(bucketConfigKey))
+		require.NoError(t, config.Put([]byte("spvMigrated"), []byte{1}))
+		coinbase := wire.NewMsgTx(wire.TxVersion)
+		null := wire.OutPoint{Index: wire.MaxPrevOutIndex}
+		coinbase.AddTxIn(wire.NewTxIn(&null, nil, nil))
+		coinbase.AddTxOut(wire.NewTxOut(100, nil))
+		putLegacy(t, tx, coinbase, 5, true)
+		op := wire.OutPoint{Hash: coinbase.TxHash()}
+		require.NoError(t, tx.PutOutput(op, coinbase.TxOut[0]))
+		require.NoError(t, tx.putInput(op, chainhash.HashH(nil)))
+		var want []chainhash.Hash
+		for _, value := range []int64{90, 80} {
+			spend := wire.NewMsgTx(wire.TxVersion)
+			spend.AddTxIn(wire.NewTxIn(&op, nil, nil))
+			spend.AddTxOut(wire.NewTxOut(value, nil))
+			putLegacy(t, tx, spend, 110, false)
+			want = append(want, spend.TxHash())
+		}
+		require.NoError(t, migrateSPV(tx.tx))
+		got, err := tx.Spenders(op)
+		require.NoError(t, err)
+		require.ElementsMatch(t, want, got)
+		got, err = tx.Spenders(null)
+		require.NoError(t, err)
+		require.Empty(t, got)
+		// A positive height without a successful proof cannot settle funding.
+		pending, err := tx.UnverifiedTransactions()
+		require.NoError(t, err)
+		require.ElementsMatch(t, append(want, op.Hash), pending)
+	})
+}
+
+// A cached mempool report must not mask a confirmation from another address.
+// Recover the highest claim both on first upgrade and for a previously migrated wallet.
+func TestMigrateConflictingHistories(t *testing.T) {
+	for _, version := range []byte{0, 3} {
+		testTx(func(tx *Tx) {
+			msg := wire.NewMsgTx(wire.TxVersion)
+			msg.AddTxOut(wire.NewTxOut(100, nil))
+			hash := msg.TxHash()
+			if version == 0 {
+				putLegacy(t, tx, msg, 0, false)
+			} else {
+				require.NoError(t, tx.PutTx(hash, msg, 0))
+			}
+			for address, height := range map[blockchain.ScriptHashHex]int{"a": 10, "b": 5, "c": 0} {
+				require.NoError(t, tx.AddAddressToTx(hash, address))
+				history := blockchain.TxHistory{{TXHash: blockchain.TXHash(hash), Height: height}}
+				require.NoError(t, tx.PutAddressHistory(address, history))
+			}
+			config := tx.tx.Bucket([]byte(bucketConfigKey))
+			require.NoError(t, config.Put([]byte("spvMigrated"), []byte{version}))
+			require.NoError(t, migrateSPV(tx.tx))
+			info, err := tx.TxInfo(hash)
+			require.NoError(t, err)
+			require.Equal(t, 10, info.ProofHeight())
+			pending, err := tx.UnverifiedTransactions()
+			require.NoError(t, err)
+			require.Equal(t, []chainhash.Hash{hash}, pending)
+		})
+	}
 }

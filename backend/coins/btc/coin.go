@@ -50,7 +50,7 @@ type Coin struct {
 	observable.Implementation
 
 	blockchain blockchain.Interface
-	headers    *headers.Headers
+	headers    headers.Interface
 
 	log *logrus.Entry
 }
@@ -96,6 +96,33 @@ func (coin *Coin) TstSetMakeBlockchain(f func() blockchain.Interface) {
 	coin.makeBlockchain = f
 }
 
+// migrateHeaders reuses existing header files after validating their unanchored suffix.
+func (coin *Coin) migrateHeaders(filename string, chain blockchain.Interface) error {
+	if _, err := os.Stat(filename); !os.IsNotExist(err) {
+		return err
+	}
+	old := path.Join(coin.dbFolder, fmt.Sprintf("headers-%s.bin", coin.code))
+	if _, err := os.Stat(old); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	db, err := headersdb.NewDB(old, coin.log)
+	if err != nil {
+		return err
+	}
+	verifyErr := headers.NewHeaders(coin.net, db, chain, coin.log).ValidateCache()
+	closeErr := db.Close()
+	if verifyErr != nil {
+		return verifyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(old, filename)
+}
+
 // Initialize implements coinpkg.Coin.
 func (coin *Coin) Initialize() error {
 	coin.initLock.Lock()
@@ -115,9 +142,15 @@ func (coin *Coin) Initialize() error {
 		_ = os.Remove(oldDBFilename)
 	}
 
-	db, err := headersdb.NewDB(
-		path.Join(coin.dbFolder, fmt.Sprintf("headers-%s.bin", coin.code)),
-		coin.log)
+	filename := path.Join(coin.dbFolder, fmt.Sprintf("headers-%s.bin", coin.code))
+	if coin.net.Net != chaincfg.RegressionNetParams.Net {
+		filename = path.Join(coin.dbFolder, fmt.Sprintf("headers-%s-v2.bin", coin.code))
+		if err := coin.migrateHeaders(filename, blockchain); err != nil {
+			blockchain.Close()
+			return err
+		}
+	}
+	db, err := headersdb.NewDB(filename, coin.log)
 	if err != nil {
 		blockchain.Close()
 		return errp.WithMessage(err, "could not open headers DB")
@@ -127,7 +160,13 @@ func (coin *Coin) Initialize() error {
 		db,
 		blockchain,
 		coin.log)
-	if err := theHeaders.Initialize(); err != nil {
+	if coin.net.Net == chaincfg.RegressionNetParams.Net {
+		err = theHeaders.ValidateCache()
+	}
+	if err == nil {
+		err = theHeaders.Initialize()
+	}
+	if err != nil {
 		if closeErr := db.Close(); closeErr != nil {
 			coin.log.WithError(closeErr).Error("could not close headers DB")
 		}
@@ -136,9 +175,9 @@ func (coin *Coin) Initialize() error {
 	}
 	coin.blockchain = blockchain
 	coin.headers = theHeaders
-	coin.headers.SubscribeEvent(func(event headers.Event) {
-		if event == headers.EventSyncing || event == headers.EventSynced {
-			status, err := coin.headers.Status()
+	theHeaders.SubscribeEvent(func(event headers.Event) {
+		if event == headers.EventSyncing || event == headers.EventSynced || event == headers.EventReorg {
+			status, err := theHeaders.Status()
 			if err != nil {
 				coin.log.WithError(err).Error("Could not get headers status")
 				coin.Notify(observable.Event{
@@ -321,7 +360,7 @@ func (coin *Coin) Blockchain() blockchain.Interface {
 }
 
 // Headers returns the coin headers.
-func (coin *Coin) Headers() *headers.Headers {
+func (coin *Coin) Headers() headers.Interface {
 	return coin.headers
 }
 

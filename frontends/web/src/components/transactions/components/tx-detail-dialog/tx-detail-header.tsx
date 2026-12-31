@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AmountWithUnit } from '@/components/amount/amount-with-unit';
+import { Badge } from '@/components/badge/badge';
 import { Arrow } from '@/components/transactions/components/arrows';
 import { TxStatusDetail } from '@/components/transactions/components/tx-detail-dialog/status';
 import { TTransactionStatus, TTransactionType, TAmountWithConversions, TTransaction } from '@/api/account';
@@ -11,6 +12,7 @@ import styles from './tx-detail-dialog.module.css';
 
 type TxDetailHeaderProps = {
   status: TTransactionStatus;
+  verificationFailed?: boolean;
   numConfirmations: number;
   numConfirmationsComplete: number;
   type: TTransactionType;
@@ -23,6 +25,7 @@ type TxDetailHeaderProps = {
 
 type StatusAndSignProps = {
   status: TTransactionStatus;
+  verificationFailed?: boolean;
   numConfirmations: number;
   numConfirmationsComplete: number;
   type: TTransactionType;
@@ -38,6 +41,7 @@ type AmountAndDateProps = {
 
 export const TxDetailHeader = ({
   status,
+  verificationFailed,
   numConfirmations,
   numConfirmationsComplete,
   type,
@@ -53,6 +57,7 @@ export const TxDetailHeader = ({
         numConfirmations={numConfirmations}
         numConfirmationsComplete={numConfirmationsComplete}
         status={status}
+        verificationFailed={verificationFailed}
         type={type}
       />
       <AmountAndDate
@@ -69,6 +74,7 @@ export const TxDetailHeader = ({
 
 const StatusAndSign = ({
   status,
+  verificationFailed,
   numConfirmations,
   numConfirmationsComplete,
   type,
@@ -87,11 +93,15 @@ const StatusAndSign = ({
 
   return (
     <div className={styles.statusContainer}>
-      <TxStatusDetail
-        status={status}
-        numConfirmations={numConfirmations}
-        numConfirmationsComplete={numConfirmationsComplete}
-      />
+      {verificationFailed ? (
+        <Badge type="warning">{t('transaction.notVerified')}</Badge>
+      ) : (
+        <TxStatusDetail
+          status={status}
+          numConfirmations={numConfirmations}
+          numConfirmationsComplete={numConfirmationsComplete}
+        />
+      )}
       <div className={styles.transferDirection}>
         <Arrow
           status={status}
