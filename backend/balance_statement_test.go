@@ -627,7 +627,7 @@ func TestExportBalanceStatementMatchesChartAtSnapshot(t *testing.T) {
 		for _, at := range []time.Time{dailyPoint, snapshotEnd} {
 			timeseries, err := txs.Timeseries(at, at, time.Hour)
 			require.NoError(t, err)
-			b.addChartData(view.Account.Coin().Code(), "USD",
+			b.addChartData(view.Account.Coin(), "USD",
 				coinpkg.DecimalsExp(view.Account.Coin(), false), timeseries, chartEntries)
 		}
 		accountCodes = append(accountCodes, accountCode)
