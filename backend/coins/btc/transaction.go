@@ -3,6 +3,7 @@
 package btc
 
 import (
+	"context"
 	"math/big"
 	"strconv"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/signing"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -248,7 +250,10 @@ func (account *Account) SendTx(txNote string) (string, error) {
 	}
 
 	account.log.Info("Signing and sending transaction")
-	signedTx, err := account.signTransaction(txProposal, account.coin.Blockchain().TransactionGet)
+	client := account.coin.Blockchain()
+	signedTx, err := account.signTransaction(txProposal, func(hash chainhash.Hash) (*wire.MsgTx, error) {
+		return client.TransactionGet(context.Background(), hash)
+	})
 	if err != nil {
 		return "", errp.WithMessage(err, "Failed to sign transaction")
 	}

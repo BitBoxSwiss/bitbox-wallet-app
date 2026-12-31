@@ -48,16 +48,22 @@ type Response struct {
 	Params  json.RawMessage  `json:"params"`
 }
 
-// ParseError checks if the JSON RPC response contains an error and extracts its message.
+// RPCError preserves the server's JSON-RPC error code and message.
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (err *RPCError) Error() string { return err.Message }
+
+// ParseError extracts an RPCError or a plain error for servers that return a string.
 func (r *Response) ParseError() error {
 	if r.Error == nil {
 		return nil
 	}
-	errStruct := struct {
-		Message string `json:"message"`
-	}{}
-	if err := json.Unmarshal(*r.Error, &errStruct); err == nil {
-		return errors.New(errStruct.Message)
+	var rpcErr RPCError
+	if err := json.Unmarshal(*r.Error, &rpcErr); err == nil {
+		return &rpcErr
 	}
 	var errStr string
 	if err := json.Unmarshal(*r.Error, &errStr); err == nil {

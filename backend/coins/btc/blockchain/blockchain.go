@@ -4,6 +4,7 @@ package blockchain
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -89,22 +90,46 @@ type GetMerkleResult struct {
 	Pos    int
 }
 
+// MaxPendingScriptHashSubscriptions bounds outstanding subscriptions per connection.
+const MaxPendingScriptHashSubscriptions = 32
+
+// TransactionClient downloads transactions and their header timestamps.
+type TransactionClient interface {
+	TransactionGet(context.Context, chainhash.Hash) (*wire.MsgTx, error)
+	Headers(context.Context, int, int) (*HeadersResult, error)
+}
+
+// AddressClient is bound to a single connection. A new connection needs a
+// fresh set of address subscriptions and its own initial replies.
+type AddressClient interface {
+	TransactionClient
+	Done() <-chan struct{}
+	// ScriptHashSubscribe returns the initial status. The callback receives
+	// notifications, which may arrive before the method returns.
+	ScriptHashSubscribe(context.Context, ScriptHashHex, func(string)) (string, error)
+	ScriptHashGetHistory(context.Context, ScriptHashHex) (TxHistory, error)
+}
+
+// ConnectionStatus provides either the current client or the connection error.
+type ConnectionStatus struct {
+	Client AddressClient
+	Err    error
+}
+
 // Interface is the interface to a blockchain index backend. Currently geared to Electrum, though
 // other backends can implement the same interface.
 //
 //go:generate mockery --name Interface
 type Interface interface {
-	ScriptHashGetHistory(ScriptHashHex) (TxHistory, error)
-	TransactionGet(chainhash.Hash) (*wire.MsgTx, error)
-	ScriptHashSubscribe(func() func(), ScriptHashHex, func(string))
+	TransactionClient
+	// WatchConnections delivers the latest connection and subsequent changes.
+	// Call the returned function when the account closes.
+	WatchConnections() (<-chan ConnectionStatus, func())
 	HeadersSubscribe(func(*types.Header))
 	TransactionBroadcast(*wire.MsgTx) error
 	RelayFee() (btcutil.Amount, error)
 	EstimateFee(int) (btcutil.Amount, error)
-	Headers(int, int) (*HeadersResult, error)
 	GetMerkle(chainhash.Hash, int) (*GetMerkleResult, error)
 	Close()
-	ConnectionError() error
-	RegisterOnConnectionErrorChangedEvent(func(error))
 	ManualReconnect()
 }

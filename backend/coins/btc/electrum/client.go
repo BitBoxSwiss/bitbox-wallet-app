@@ -8,21 +8,52 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/BitBoxSwiss/bitbox-wallet-app/backend/coins/btc/blockchain"
 	"github.com/BitBoxSwiss/bitbox-wallet-app/util/errp"
 	"github.com/BitBoxSwiss/block-client-go/electrum"
 	"github.com/BitBoxSwiss/block-client-go/electrum/types"
+	jsonrpctypes "github.com/BitBoxSwiss/block-client-go/jsonrpc/types"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+const maxPendingMerkleRequests = 32
+
 // client wraps electrum.Client to convert some method inputs and outputs to btcd/btcutil types. It
-// also implements blockchain.Interface.
+// also implements blockchain.AddressClient.
 type client struct {
-	client *electrum.Client
+	client          *electrum.Client
+	scriptHashSlots chan struct{}
+	merkleSlots     chan struct{}
+	closed          chan struct{}
+}
+
+func newClient(c *electrum.Client) *client {
+	return &client{
+		client:          c,
+		scriptHashSlots: make(chan struct{}, blockchain.MaxPendingScriptHashSubscriptions),
+		merkleSlots:     make(chan struct{}, maxPendingMerkleRequests),
+		closed:          make(chan struct{}),
+	}
+}
+
+// IsConnectionError identifies interrupted downloads that can be retried on
+// the next connection.
+func IsConnectionError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
+	}
+	// aiorpcX disconnects on excessive resource usage (-101). The client
+	// switches servers after exhausting retries on server busy (-102).
+	rpcErr, ok := errors.AsType[*jsonrpctypes.RPCError](err)
+	return ok && (rpcErr.Code == -101 || rpcErr.Code == -102)
 }
 
 func (c *client) EstimateFee(number int) (btcutil.Amount, error) {
@@ -33,8 +64,40 @@ func (c *client) EstimateFee(number int) (btcutil.Amount, error) {
 	return btcutil.NewAmount(fee)
 }
 
+// All accounts on this connection share each limit. Waiting for a slot must
+// not consume the RPC timeout.
+func (c *client) acquireSlot(ctx context.Context, slots chan struct{}) (func(), error) {
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.closed:
+		return nil, net.ErrClosed
+	}
+	release := func() { <-slots }
+	// A slot may become available at the same time as cancellation.
+	select {
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	case <-c.closed:
+		release()
+		return nil, net.ErrClosed
+	default:
+		return release, nil
+	}
+}
+
 func (c *client) GetMerkle(txHash chainhash.Hash, height int) (*blockchain.GetMerkleResult, error) {
-	result, err := c.client.GetMerkle(context.Background(), txHash.String(), height)
+	// Header sync can trigger proof requests for every unverified transaction.
+	// Keep subscription slots available while those requests drain.
+	ctx := context.Background()
+	release, err := c.acquireSlot(ctx, c.merkleSlots)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	result, err := c.client.GetMerkle(ctx, txHash.String(), height)
 	if err != nil {
 		return nil, err
 	}
@@ -49,8 +112,8 @@ func (c *client) GetMerkle(txHash chainhash.Hash, height int) (*blockchain.GetMe
 	return &blockchain.GetMerkleResult{Merkle: merkle, Pos: result.Pos}, nil
 }
 
-func (c *client) Headers(startHeight int, count int) (*blockchain.HeadersResult, error) {
-	headersResult, err := c.client.Headers(context.Background(), startHeight, count)
+func (c *client) Headers(ctx context.Context, startHeight int, count int) (*blockchain.HeadersResult, error) {
+	headersResult, err := c.client.Headers(ctx, startHeight, count)
 	if err != nil {
 		return nil, err
 	}
@@ -78,9 +141,9 @@ func (c *client) RelayFee() (btcutil.Amount, error) {
 	return btcutil.NewAmount(fee)
 }
 
-func (c *client) ScriptHashGetHistory(scriptHashHex blockchain.ScriptHashHex) (
+func (c *client) ScriptHashGetHistory(ctx context.Context, scriptHashHex blockchain.ScriptHashHex) (
 	blockchain.TxHistory, error) {
-	historyA, err := c.client.ScriptHashGetHistory(context.Background(), string(scriptHashHex))
+	historyA, err := c.client.ScriptHashGetHistory(ctx, string(scriptHashHex))
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +161,31 @@ func (c *client) ScriptHashGetHistory(scriptHashHex blockchain.ScriptHashHex) (
 	return history, nil
 }
 
+func (c *client) Done() <-chan struct{} {
+	return c.closed
+}
+
 func (c *client) ScriptHashSubscribe(
+	ctx context.Context,
 	scriptHashHex blockchain.ScriptHashHex,
-	success func(string, error),
-) {
-	c.client.ScriptHashSubscribe(context.Background(), string(scriptHashHex), success)
+	notify func(string),
+) (string, error) {
+	release, err := c.acquireSlot(ctx, c.scriptHashSlots)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	type reply struct {
+		status string
+		err    error
+	}
+	initial := make(chan reply, 1)
+	c.client.ScriptHashSubscribeWithReply(ctx, string(scriptHashHex), func(status string, err error) {
+		initial <- reply{status, err}
+	}, notify)
+	response := <-initial
+	return response.status, response.err
 }
 
 func (c *client) TransactionBroadcast(transaction *wire.MsgTx) error {
@@ -120,8 +203,8 @@ func (c *client) TransactionBroadcast(transaction *wire.MsgTx) error {
 	return nil
 }
 
-func (c *client) TransactionGet(txHash chainhash.Hash) (*wire.MsgTx, error) {
-	rawTx, err := c.client.TransactionGet(context.Background(), txHash.String())
+func (c *client) TransactionGet(ctx context.Context, txHash chainhash.Hash) (*wire.MsgTx, error) {
+	rawTx, err := c.client.TransactionGet(ctx, txHash.String())
 	if err != nil {
 		return nil, err
 	}
@@ -141,5 +224,6 @@ func (c *client) SetOnError(f func(error)) {
 }
 
 func (c *client) Close() {
+	close(c.closed)
 	c.client.Close()
 }

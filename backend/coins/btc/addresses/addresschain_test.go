@@ -99,6 +99,24 @@ func (s *addressChainTestSuite) TestLookupByAddressID() {
 	s.Require().Nil(s.addresses.LookupByAddressID(addresses.AddressID(test.GetAddress(signing.ScriptTypeP2PKH).ID())))
 }
 
+// On restart, derive past every address with cached history before a server
+// reply can remove an earlier payment and leave a gap in front of it.
+func (s *addressChainTestSuite) TestEnsureAddressesWithCachedHistory() {
+	s.isAddressUsed = func(addr *addresses.AccountAddress) bool {
+		index := int(addr.Derivation.AddressIndex)
+		return index == 0 || index == s.gapLimit
+	}
+	added, err := s.addresses.EnsureAddresses()
+	s.Require().NoError(err)
+	s.Require().Len(added, 2*s.gapLimit+1)
+
+	s.isAddressUsed = func(*addresses.AccountAddress) bool { return false }
+	more, err := s.addresses.EnsureAddresses()
+	s.Require().NoError(err)
+	s.Require().Empty(more)
+	s.Require().Equal(added, s.addresses.Addresses())
+}
+
 func (s *addressChainTestSuite) TestEnsureAddresses() {
 	// No addresses in the beginning.
 	s.isAddressUsed = func(*addresses.AccountAddress) bool { return false }

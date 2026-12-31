@@ -13,9 +13,9 @@ func (transactions *Transactions) onHeadersEvent(event headers.Event) {
 	case headers.EventSynced:
 		transactions.verifyTransactions()
 	case headers.EventNewTip:
-		done := transactions.synchronizer.IncRequestsCounter()
-		transactions.headersTipHeight = transactions.headers.TipHeight()
-		done()
+		// Confirmations depend on the tip. Refresh observers once outstanding
+		// work has finished, even when no address status has changed.
+		transactions.synchronizer.IncRequestsCounter()()
 	}
 }
 

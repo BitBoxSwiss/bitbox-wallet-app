@@ -33,3 +33,23 @@ func TestClose(t *testing.T) {
 	}
 
 }
+
+// An early tip can arrive as accounts register or remove listeners. Reading
+// the tip and managing listeners must also work during a header download.
+func TestConcurrentTipAndSubscriptions(t *testing.T) {
+	headers := NewHeaders(&chaincfg.TestNet3Params, &dbMock{}, &mocks.BlockchainMock{}, logrus.New().WithField("group", "headers"))
+	defer headers.lock.Lock()()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for height := 1; height <= 50; height++ {
+			headers.update(height)
+		}
+	}()
+	for range 50 {
+		unsubscribe := headers.SubscribeEvent(func(Event) { headers.TipHeight() })
+		unsubscribe()
+	}
+	<-done
+	require.Equal(t, 50, headers.TipHeight())
+}

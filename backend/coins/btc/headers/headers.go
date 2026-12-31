@@ -4,6 +4,7 @@ package headers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,6 +110,9 @@ type Headers struct {
 	kickChan      chan struct{}
 	quitChan      chan struct{}
 
+	// Listener registration and tip reads must work while a header download
+	// holds lock waiting for the server.
+	eventsLock     locker.Locker
 	eventCallbacks []func(Event)
 
 	closed bool
@@ -165,17 +169,19 @@ func (headers *Headers) checkpoint() *chaincfg.Checkpoint {
 
 // SubscribeEvent subscribes to header events. The provided callback will be notified of events. The
 // returned function unsubscribes.
-// FIXME: Unsafe for concurrent use.
 func (headers *Headers) SubscribeEvent(f func(event Event)) func() {
+	defer headers.eventsLock.Lock()()
 	headers.eventCallbacks = append(headers.eventCallbacks, f)
 	index := len(headers.eventCallbacks) - 1
 	return func() {
+		defer headers.eventsLock.Lock()()
 		headers.eventCallbacks[index] = nil
 	}
 }
 
 // TipHeight returns the height of the tip.
 func (headers *Headers) TipHeight() int {
+	defer headers.eventsLock.RLock()()
 	return headers.targetHeight
 }
 
@@ -218,7 +224,7 @@ func (headers *Headers) download() {
 			// TODO
 			return
 		}
-		headersResult, err := headers.blockchain.Headers(tip+1, headers.headersPerBatch)
+		headersResult, err := headers.blockchain.Headers(context.Background(), tip+1, headers.headersPerBatch)
 		if err != nil {
 			// TODO
 			headers.log.WithError(err).Error("blockchain.Headers")
@@ -388,6 +394,7 @@ func (headers *Headers) reorg(db DBInterface, tip int) error {
 }
 
 func (headers *Headers) notifyEvent(event Event) {
+	defer headers.eventsLock.RLock()()
 	for _, f := range headers.eventCallbacks {
 		if f != nil {
 			go f(event)
@@ -466,8 +473,10 @@ func (headers *Headers) kick() {
 // update should be called when there is a new header.
 func (headers *Headers) update(blockHeight int) {
 	headers.log.Debugf("new target %d", blockHeight)
-	headers.kick()
+	unlock := headers.eventsLock.Lock()
 	headers.targetHeight = blockHeight
+	unlock()
+	headers.kick()
 	headers.notifyEvent(EventNewTip)
 }
 
@@ -492,7 +501,7 @@ func (headers *Headers) Status() (*Status, error) {
 	return &Status{
 		TipAtInitTime: headers.tipAtInitTime,
 		Tip:           tip,
-		TargetHeight:  headers.targetHeight,
+		TargetHeight:  headers.TipHeight(),
 		TipHashHex:    tipHashHex,
 	}, nil
 }

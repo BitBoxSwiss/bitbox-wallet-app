@@ -22,6 +22,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// An account can complete initial sync while a background request is pending.
+// Background work and rates may only refresh it while that sync is valid.
+func TestBaseAccountSyncState(t *testing.T) {
+	synced := false
+	account := NewBaseAccountWithSyncCondition(&AccountConfig{}, &mocks.CoinMock{},
+		logging.Get().WithGroup("baseaccount_test"), func() bool { return synced })
+	var events []string
+	account.Observe(func(event observable.Event) {
+		events = append(events, event.Subject)
+	})
+	account.Synchronizer.IncRequestsCounter()()
+	account.NotifySyncDone()
+	require.False(t, account.Synced())
+	require.Empty(t, events)
+
+	done := account.Synchronizer.IncRequestsCounter()
+	synced = true
+	account.NotifyInitialSync()
+	require.True(t, account.Synced())
+	require.Equal(t, []string{string(types.EventStatusChanged), string(types.EventSyncDone)}, events)
+
+	events = nil
+	done()
+	require.Equal(t, []string{string(types.EventSyncDone)}, events)
+
+	synced = false
+	events = nil
+	require.False(t, account.Synced())
+	account.NotifySyncDone()
+	account.Synchronizer.IncRequestsCounter()()
+	require.Empty(t, events)
+}
+
 func TestBaseAccount(t *testing.T) {
 	events := make(chan types.Event, 100)
 	checkEvent := func() types.Event {
@@ -133,9 +166,9 @@ func TestBaseAccount(t *testing.T) {
 		done()
 		require.Equal(t, types.EventSyncDone, checkEvent())
 
-		account.ResetSynced()
+		account.Close()
 		require.False(t, account.Synced())
-		account.ResetSynced()
+		account.Close()
 		require.False(t, account.Synced())
 	})
 
