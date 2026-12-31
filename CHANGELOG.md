@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Scan QR codes from images saved in the photo gallery
 - Show a clear error and allow retrying when Bitsurance is unavailable
 - Lightning: validate Lightning addresses before saving
 - Android & iOS: add a Home Screen widget for receiving payments with a Lightning address

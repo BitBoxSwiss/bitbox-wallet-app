@@ -6,7 +6,6 @@ import { TPaymentInputType, type TLightningBolt11Invoice } from '@/api/lightning
 import { DesktopBackButton } from '@/components/backbutton/backbutton';
 import { Button } from '@/components/forms';
 import { Column, Grid } from '@/components/layout';
-import { Spinner } from '@/components/spinner/Spinner';
 import { Status } from '@/components/status/status';
 import { View, ViewButtons, ViewContent } from '@/components/view/view';
 import { Bolt11PaymentDetails, PaymentFeeDetails, PaymentNoteDetails } from './payment-input-details';
@@ -86,9 +85,7 @@ export const Bolt11ReviewStep = ({
             ) : (
               <>
                 <PaymentBalance />
-                {fees
-                  ? <Bolt11PaymentDetails description={invoice.description} fees={fees} />
-                  : preparedPayment?.status === 'preparing' && <Spinner text={t('loading')} />}
+                <Bolt11PaymentDetails amountSat={invoice.amountSat} description={invoice.description} fees={fees} />
               </>
             )}
           </Column>

@@ -84,8 +84,9 @@ type TPaymentNoteDetailsProps = {
 };
 
 type TBolt11PaymentDetailsProps = {
+  amountSat?: number;
   description?: string;
-  fees: TPreparePaymentResponse;
+  fees?: TPreparePaymentResponse;
 };
 
 type TLNURLPayRecipientDetailsProps = {
@@ -182,13 +183,13 @@ export const LNURLPayRecipientDetails = ({ lnurlPay }: TLNURLPayRecipientDetails
   );
 };
 
-export const Bolt11PaymentDetails = ({ description, fees }: TBolt11PaymentDetailsProps) => {
+export const Bolt11PaymentDetails = ({ amountSat, description, fees }: TBolt11PaymentDetailsProps) => {
   const { t } = useTranslation();
 
   return (
     <>
       <h1 className={styles.title}>{t('lightning.send.confirm.title')}</h1>
-      <PaymentAmountDetails amountSat={fees.amountSat} />
+      <PaymentAmountDetails amountSat={fees?.amountSat ?? amountSat} />
       <PaymentNoteDetails description={description} />
       <PaymentFeeDetails fees={fees} totalWithFiat />
     </>
