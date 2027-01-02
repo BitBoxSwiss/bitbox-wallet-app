@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- The standard launcher artwork is intentionally square. Launchers requesting a
+         circular icon use the separate android:roundIcon resource. -->
+    <issue id="IconLauncherShape">
+        <ignore path="src/main/res/mipmap-*/ic_launcher.png" />
+    </issue>
+</lint>

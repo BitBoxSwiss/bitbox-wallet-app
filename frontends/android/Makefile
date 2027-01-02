@@ -6,7 +6,7 @@ export GOTOOLCHAIN := local
 
 apk-debug:
 	${MAKE} prepare-android
-	cd BitBoxApp && ./gradlew assembleDebug testDebugUnitTest
+	cd BitBoxApp && ./gradlew assembleDebug testDebugUnitTest lintDebug lintLnalpha lintRelease
 # Creates signed release .apk and .aab.
 assemble-release:
 	./assemble_release.sh
