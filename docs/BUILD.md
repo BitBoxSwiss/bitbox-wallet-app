@@ -193,7 +193,9 @@ version from `node_modules/npm/package.json` in the extracted ZIP.
 ### Build
 Enter the Docker environment: `make dockerdev`
 
-Within the Docker dev environment, build the **debug version** of the Android App: `make android`
+Run `make android` in the Docker dev environment to build the **debug version** of the Android app
+and run its unit tests. This is also the Android CI target. It runs Android lint on the debug,
+lnalpha and release variants and fails on warnings or errors.
 
 To update the app icon, execute `frontends/android/mkicon.sh`.
 The script isn't run during `make android` build.

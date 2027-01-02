@@ -7,11 +7,12 @@
         <item name="colorAccent">@color/colorAccent</item>
     </style>
 
-    <!-- declare the theme name that's actually applied in the manifest file -->
-    <style name="AppTheme" parent="BaseAppTheme" >
+    <style name="SystemBarTheme" parent="BaseAppTheme">
         <item name="android:statusBarColor">@color/colorPrimary</item>
         <item name="android:navigationBarColor">@color/colorPrimary</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
     </style>
+
+    <!-- declare the theme name that's actually applied in the manifest file -->
+    <style name="AppTheme" parent="SystemBarTheme" />
 </resources>

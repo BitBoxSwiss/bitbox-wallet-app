@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- for checking if using mobile data -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -34,8 +35,8 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:label="@string/app_name"
-        android:icon="${appIcon}"
-        android:roundIcon="${appRoundIcon}"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
         <!-- This tag might be required when interacting with Google Play Services, see https://developers.google.com/android/guides/setup. -->
@@ -68,7 +69,8 @@
                 <!-- No android:host attribute because these URI schemes do not require a host. -->
                 <data android:scheme="aopp" />
                 <data android:scheme="lightning" />
-                <data android:scheme="LIGHTNING" />
+                <!-- Android matches schemes case-sensitively. Wallets share both spellings. -->
+                <data android:scheme="LIGHTNING" tools:ignore="AppLinkUrlError" />
             </intent-filter>
             <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />

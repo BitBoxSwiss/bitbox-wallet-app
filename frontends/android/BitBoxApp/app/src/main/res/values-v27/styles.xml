@@ -1,0 +1,5 @@
+<resources>
+    <style name="AppTheme" parent="SystemBarTheme">
+        <item name="android:windowLightNavigationBar">?android:attr/windowLightStatusBar</item>
+    </style>
+</resources>

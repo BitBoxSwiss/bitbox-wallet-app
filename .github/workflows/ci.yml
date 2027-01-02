@@ -147,7 +147,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-      - name: Build Android
+      - name: Build, test and lint Android
         run: ./scripts/github-ci.sh android
         env:
           OS_NAME: linux
